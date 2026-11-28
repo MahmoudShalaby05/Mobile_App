@@ -6,8 +6,20 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == uid;
     }
 
+    function validProfilePicture(data) {
+      return !('profilePictureThumbnail' in data) ||
+        (data.profilePictureThumbnail is bytes &&
+         data.profilePictureThumbnail.size() > 0 &&
+         data.profilePictureThumbnail.size() <= 65536);
+    }
+
     match /users/{uid} {
-      allow get, create, update, delete: if isOwner(uid);
+      allow get, delete: if isOwner(uid);
+      allow create: if isOwner(uid) && validProfilePicture(request.resource.data);
+      allow update: if isOwner(uid) &&
+        (!request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['profilePictureThumbnail']) ||
+         validProfilePicture(request.resource.data));
 
       match /pantryItems/{itemId} {
         allow read, write: if isOwner(uid);
