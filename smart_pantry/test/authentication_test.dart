@@ -1,10 +1,38 @@
 import 'dart:async';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_pantry/app.dart';
+import 'package:smart_pantry/features/authentication/auth_actions.dart';
 import 'package:smart_pantry/features/authentication/login_page.dart';
+import 'package:smart_pantry/features/authentication/password_reset_page.dart';
 import 'package:smart_pantry/features/authentication/signup_page.dart';
+import 'package:smart_pantry/providers/firebase_providers.dart';
 import 'package:smart_pantry/theme/pantry_theme.dart';
+
+const _resetConfirmation =
+    'If an account exists for that email, you’ll receive a password reset link.';
+
+class _ResetAuth extends Fake implements FirebaseAuth {
+  final requests = <String>[];
+  String? failureCode;
+
+  @override
+  Stream<User?> authStateChanges() => Stream.value(null);
+
+  @override
+  Future<void> sendPasswordResetEmail({
+    required String email,
+    ActionCodeSettings? actionCodeSettings,
+  }) async {
+    requests.add(email);
+    if (failureCode case final code?) {
+      throw FirebaseAuthException(code: code, message: 'Private details');
+    }
+  }
+}
 
 Future<String?> _unusedLogin({
   required String email,
@@ -28,7 +56,14 @@ Future<void> _show(WidgetTester tester, Widget page) async {
 Widget _login({
   LoginSubmission onLogin = _unusedLogin,
   SignupSubmission onSignup = _unusedSignup,
-}) => LoginPage(onLogin: onLogin, onSignup: onSignup);
+  PasswordResetSubmission? onPasswordReset,
+}) => LoginPage(
+  onLogin: onLogin,
+  onSignup: onSignup,
+  onPasswordReset:
+      onPasswordReset ??
+      (_) async => throw StateError('Unexpected password reset'),
+);
 
 Widget _signup({SignupSubmission onSignup = _unusedSignup}) =>
     SignupPage(onSignup: onSignup, onBackToLogin: () {});
@@ -243,4 +278,246 @@ void main() {
     expect(submissions, [('Ada Example', 'ada@example.com', 'secret')]);
     expect(find.text('Create your account'), findsOneWidget);
   });
+
+  testWidgets(
+    'Recovery validates email, preserves Login, and cancels cleanly',
+    (tester) async {
+      final requests = <String>[];
+      await _show(
+        tester,
+        _login(
+          onPasswordReset: (email) async {
+            requests.add(email);
+            return null;
+          },
+        ),
+      );
+      await _tap(tester, find.text('Forgot password?'));
+      await _tap(tester, find.text('Send reset link'));
+      expect(find.text('Enter your email address.'), findsOneWidget);
+      await tester.enterText(_field('Email'), 'malformed');
+      await _tap(tester, find.text('Send reset link'));
+      expect(find.text('Enter a valid email address.'), findsOneWidget);
+      expect(requests, isEmpty);
+      await _tap(tester, find.text('Cancel'));
+
+      await tester.enterText(_field('Email'), ' ada@example.test ');
+      await tester.enterText(_field('Password'), 'existing draft');
+      await _tap(tester, find.text('Forgot password?'));
+      expect(
+        tester.widget<TextField>(_field('Email')).controller!.text,
+        'ada@example.test',
+      );
+      await tester.enterText(_field('Email'), 'another@example.test');
+      await _tap(tester, find.text('Cancel'));
+      expect(
+        tester.widget<TextField>(_field('Email')).controller!.text,
+        ' ada@example.test ',
+      );
+      expect(
+        tester.widget<TextField>(_field('Password')).controller!.text,
+        'existing draft',
+      );
+      expect(requests, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Recovery submits once, blocks Back while pending, and confirms generically',
+    (tester) async {
+      final pending = Completer<String?>();
+      final requests = <String>[];
+      await _show(
+        tester,
+        _login(
+          onPasswordReset: (email) {
+            requests.add(email);
+            return pending.future;
+          },
+        ),
+      );
+      await _tap(tester, find.text('Forgot password?'));
+      await tester.enterText(_field('Email'), ' ada@example.test ');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(requests, ['ada@example.test']);
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))
+            .onPressed,
+        isNull,
+      );
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.text('Sending reset link…'), findsOneWidget);
+      expect(requests, ['ada@example.test']);
+
+      pending.complete(null);
+      await tester.pumpAndSettle();
+      expect(find.text('Welcome back'), findsOneWidget);
+      expect(find.text(_resetConfirmation), findsOneWidget);
+      expect(find.textContaining('ada@example.test'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Recovery uses the shared Firebase provider and hides unknown accounts',
+    (tester) async {
+      final auth = _ResetAuth();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [firebaseAuthProvider.overrideWithValue(auth)],
+          child: const SmartPantryApp(authenticationEnabled: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final code in ['user-not-found', 'user-disabled']) {
+        auth.failureCode = code;
+        await _tap(tester, find.text('Forgot password?'));
+        await tester.enterText(_field('Email'), 'unknown@example.test');
+        await _tap(tester, find.text('Send reset link'));
+        expect(find.text(_resetConfirmation), findsOneWidget);
+        expect(find.textContaining('Private details'), findsNothing);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+      }
+      expect(auth.requests, ['unknown@example.test', 'unknown@example.test']);
+    },
+  );
+
+  testWidgets(
+    'Recovery explains failures and permits retry with the same email',
+    (tester) async {
+      final auth = _ResetAuth()..failureCode = 'network-request-failed';
+      await _show(
+        tester,
+        _login(onPasswordReset: (email) => requestPasswordReset(auth, email)),
+      );
+      await _tap(tester, find.text('Forgot password?'));
+      await tester.enterText(_field('Email'), 'ada@example.test');
+      await _tap(tester, find.text('Send reset link'));
+      expect(find.text('Check your connection and try again.'), findsOneWidget);
+      expect(find.textContaining('Private details'), findsNothing);
+      expect(find.text(_resetConfirmation), findsNothing);
+
+      auth.failureCode = 'too-many-requests';
+      await _tap(tester, find.text('Send reset link'));
+      expect(
+        find.text('Too many reset requests. Wait a moment and try again.'),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<TextField>(_field('Email')).controller!.text,
+        'ada@example.test',
+      );
+
+      auth.failureCode = null;
+      await _tap(tester, find.text('Send reset link'));
+      expect(find.text(_resetConfirmation), findsOneWidget);
+      expect(auth.requests, List.filled(3, 'ada@example.test'));
+    },
+  );
+
+  testWidgets('Narrow forms scroll with the keyboard and double text size', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final signups = <String>[];
+    await _show(
+      tester,
+      _login(
+        onSignup:
+            ({required fullName, required email, required password}) async {
+              signups.add(fullName);
+              return null;
+            },
+      ),
+    );
+    await tester.showKeyboard(_field('Email'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+    await tester.pumpAndSettle();
+    await tester.testTextInput.receiveAction(TextInputAction.next);
+    await tester.pumpAndSettle();
+    final loginPassword = find.descendant(
+      of: _field('Password'),
+      matching: find.byType(EditableText),
+    );
+    expect(
+      tester.widget<EditableText>(loginPassword).focusNode.hasFocus,
+      isTrue,
+    );
+
+    await _tap(tester, find.text('Forgot password?'));
+    await tester.showKeyboard(_field('Email'));
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('Cancel'));
+    await _tap(tester, find.text('Sign up'));
+    await tester.showKeyboard(_field('Full name'));
+    await tester.pumpAndSettle();
+    final entries = [
+      ('Full name', 'Alexandria Cassandra Elizabeth Montgomery'),
+      ('Email', 'averylongsignupaddress@example.test'),
+      ('Password', 'secret1'),
+      ('Confirm password', 'secret1'),
+    ];
+    for (final (index, (label, value)) in entries.indexed) {
+      await tester.ensureVisible(_field(label));
+      await tester.enterText(_field(label), value);
+      await tester.pumpAndSettle();
+      if (index + 1 < entries.length) {
+        await tester.testTextInput.receiveAction(TextInputAction.next);
+        await tester.pumpAndSettle();
+        final next = find.descendant(
+          of: _field(entries[index + 1].$1),
+          matching: find.byType(EditableText),
+        );
+        expect(tester.widget<EditableText>(next).focusNode.hasFocus, isTrue);
+      }
+    }
+    await _tap(tester, find.text('Create account'));
+    expect(signups, ['Alexandria Cassandra Elizabeth Montgomery']);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets(
+    'Signup keeps the draft after a connection failure and retries once',
+    (tester) async {
+      final requests = <String>[];
+      final failure = Completer<String?>();
+      await _show(
+        tester,
+        _signup(
+          onSignup: ({required fullName, required email, required password}) {
+            requests.add(email);
+            return requests.length == 1 ? failure.future : Future.value(null);
+          },
+        ),
+      );
+      await _fillSignup(tester);
+      final action = find.text('Create account');
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await tester.pump();
+      final busy = find.widgetWithText(FilledButton, 'Creating account…');
+      expect(tester.widget<FilledButton>(busy).onPressed, isNull);
+      failure.complete('Check your connection and try again.');
+      await tester.pumpAndSettle();
+      expect(find.text('Check your connection and try again.'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(_field('Email')).controller!.text,
+        'ada@example.com',
+      );
+      await _tap(tester, action);
+      expect(requests, ['ada@example.com', 'ada@example.com']);
+    },
+  );
 }

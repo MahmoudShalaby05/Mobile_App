@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'auth_form.dart';
+import 'password_reset_page.dart';
 import 'signup_page.dart';
 
 /// Submits credentials and returns a user-facing message if the attempt fails.
@@ -11,10 +12,16 @@ typedef LoginSubmission = Future<String?> Function({
 });
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({required this.onLogin, required this.onSignup, super.key});
+  const LoginPage({
+    required this.onLogin,
+    required this.onSignup,
+    required this.onPasswordReset,
+    super.key,
+  });
 
   final LoginSubmission onLogin;
   final SignupSubmission onSignup;
+  final PasswordResetSubmission onPasswordReset;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -43,10 +50,32 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 
+  Future<void> _openPasswordReset() async {
+    FocusScope.of(context).unfocus();
+    final requested = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => PasswordResetPage(
+          initialEmail: _email.text.trim(),
+          onRequest: widget.onPasswordReset,
+        ),
+      ),
+    );
+    if (!mounted || requested != true) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(
+            'If an account exists for that email, you’ll receive a password reset link.',
+          ),
+        ),
+      );
+  }
+
   @override
   Widget build(BuildContext context) => AuthForm(
     heading: 'Welcome back',
-    description: 'Log in to your Smart Pantry account.',
+    description: 'Log in to manage your pantry.',
     actionLabel: 'Log in',
     pendingLabel: 'Logging in…',
     onSubmit: () =>
@@ -55,17 +84,12 @@ class _LoginPageState extends State<LoginPage> {
     linkLabel: 'Sign up',
     onLinkPressed: _openSignup,
     buildFields: (submit, submitting) => [
-      TextFormField(
+      AuthEmailField(
         controller: _email,
         enabled: !submitting,
-        keyboardType: TextInputType.emailAddress,
-        textInputAction: TextInputAction.next,
-        autofillHints: const [AutofillHints.username],
-        autocorrect: false,
-        validator: validateEmail,
-        decoration: const InputDecoration(labelText: 'Email'),
+        autofillHint: AutofillHints.username,
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 12),
       AuthPasswordField(
         label: 'Password',
         controller: _password,
@@ -73,6 +97,14 @@ class _LoginPageState extends State<LoginPage> {
         enabled: !submitting,
         autofillHint: AutofillHints.password,
         onSubmitted: submit,
+      ),
+      Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: TextButton(
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+          onPressed: submitting ? null : _openPasswordReset,
+          child: const Text('Forgot password?'),
+        ),
       ),
     ],
   );

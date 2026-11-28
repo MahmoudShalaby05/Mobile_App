@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'auth_form.dart';
+import 'password_requirements.dart';
 
 /// Submits registration details and returns a user-facing message on failure.
 /// The caller owns any navigation or session changes after success.
@@ -29,6 +30,9 @@ class _SignupPageState extends State<SignupPage> {
   final _email = TextEditingController();
   final _password = TextEditingController();
   final _confirmation = TextEditingController();
+  final _emailFocus = FocusNode();
+  final _passwordFocus = FocusNode();
+  final _confirmationFocus = FocusNode();
 
   @override
   void dispose() {
@@ -36,14 +40,10 @@ class _SignupPageState extends State<SignupPage> {
     _email.dispose();
     _password.dispose();
     _confirmation.dispose();
+    _emailFocus.dispose();
+    _passwordFocus.dispose();
+    _confirmationFocus.dispose();
     super.dispose();
-  }
-
-  String? _validatePassword(String? value) {
-    final requiredError = requirePassword(value);
-    if (requiredError != null) return requiredError;
-    if (value!.length < 6) return 'Use at least 6 characters.';
-    return null;
   }
 
   String? _validateConfirmation(String? value) {
@@ -55,7 +55,7 @@ class _SignupPageState extends State<SignupPage> {
   @override
   Widget build(BuildContext context) => AuthForm(
     heading: 'Create your account',
-    description: 'Start tracking what’s in your pantry.',
+    description: 'Keep track of what’s in your pantry.',
     actionLabel: 'Create account',
     pendingLabel: 'Creating account…',
     onSubmit: () => widget.onSignup(
@@ -69,6 +69,7 @@ class _SignupPageState extends State<SignupPage> {
     buildFields: (submit, submitting) => [
       TextFormField(
         controller: _name,
+        onEditingComplete: _emailFocus.requestFocus,
         enabled: !submitting,
         keyboardType: TextInputType.name,
         textCapitalization: TextCapitalization.words,
@@ -77,31 +78,36 @@ class _SignupPageState extends State<SignupPage> {
         validator: (value) => value == null || value.trim().isEmpty
             ? 'Enter your full name.'
             : null,
-        decoration: const InputDecoration(labelText: 'Full name'),
+        decoration: const InputDecoration(
+          labelText: 'Full name',
+          errorMaxLines: 3,
+        ),
       ),
-      const SizedBox(height: 16),
-      TextFormField(
+      const SizedBox(height: 12),
+      AuthEmailField(
         controller: _email,
+        focusNode: _emailFocus,
+        nextFocus: _passwordFocus,
         enabled: !submitting,
-        keyboardType: TextInputType.emailAddress,
-        textInputAction: TextInputAction.next,
-        autofillHints: const [AutofillHints.email],
-        autocorrect: false,
-        validator: validateEmail,
-        decoration: const InputDecoration(labelText: 'Email'),
+        autofillHint: AutofillHints.email,
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 12),
       AuthPasswordField(
         label: 'Password',
         controller: _password,
-        validator: _validatePassword,
+        focusNode: _passwordFocus,
+        nextFocus: _confirmationFocus,
+        validator: validateNewPassword,
         enabled: !submitting,
         autofillHint: AutofillHints.newPassword,
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 8),
+      PasswordRequirements(controller: _password),
+      const SizedBox(height: 12),
       AuthPasswordField(
         label: 'Confirm password',
         controller: _confirmation,
+        focusNode: _confirmationFocus,
         validator: _validateConfirmation,
         enabled: !submitting,
         autofillHint: AutofillHints.newPassword,
