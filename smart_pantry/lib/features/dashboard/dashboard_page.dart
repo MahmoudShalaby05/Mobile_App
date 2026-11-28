@@ -67,6 +67,9 @@ class DashboardPage extends StatelessWidget {
         _HomeHero(
           recommendation: recommendations.firstOrNull,
           onBrowse: () => open(4),
+          onFeatured: recommendations.isEmpty
+              ? null
+              : () => openRecipe(recommendations.first),
         ),
         const SizedBox(height: 20),
         _DashboardSectionHeading(
@@ -294,10 +297,15 @@ class _StatCard extends StatelessWidget {
 }
 
 class _HomeHero extends StatelessWidget {
-  const _HomeHero({required this.recommendation, required this.onBrowse});
+  const _HomeHero({
+    required this.recommendation,
+    required this.onBrowse,
+    this.onFeatured,
+  });
 
   final RecipeMatch? recommendation;
   final VoidCallback onBrowse;
+  final VoidCallback? onFeatured;
 
   @override
   Widget build(BuildContext context) {
@@ -333,14 +341,29 @@ class _HomeHero extends StatelessWidget {
                   style: TextStyle(color: Colors.white),
                 ),
                 const SizedBox(height: 10),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: paper,
-                    foregroundColor: pine,
-                    minimumSize: const Size(48, 48),
-                  ),
-                  onPressed: onBrowse,
-                  child: const Text('Explore recipes'),
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: paper,
+                        foregroundColor: pine,
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: onBrowse,
+                      child: const Text('Explore recipes'),
+                    ),
+                    if (onFeatured != null)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(48, 48),
+                        ),
+                        onPressed: onFeatured,
+                        child: const Text('View featured recipe'),
+                      ),
+                  ],
                 ),
               ],
             ),

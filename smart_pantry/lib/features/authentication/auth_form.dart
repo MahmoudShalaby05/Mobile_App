@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/pantry_theme.dart';
-import '../../widgets/pantry_widgets.dart';
+import '../../widgets/smart_pantry_mark.dart';
 
 String? validateEmail(String? value) {
   final email = value?.trim() ?? '';
@@ -23,7 +23,7 @@ class AuthForm extends StatefulWidget {
     required this.pendingLabel,
     required this.onSubmit,
     required this.buildFields,
-    required this.prompt,
+    this.prompt,
     required this.linkLabel,
     required this.onLinkPressed,
     super.key,
@@ -35,7 +35,7 @@ class AuthForm extends StatefulWidget {
   final String pendingLabel;
   final Future<String?> Function() onSubmit;
   final List<Widget> Function(VoidCallback submit, bool submitting) buildFields;
-  final String prompt;
+  final String? prompt;
   final String linkLabel;
   final VoidCallback onLinkPressed;
 
@@ -49,7 +49,17 @@ class _AuthFormState extends State<AuthForm> {
   String? _error;
 
   Future<void> _submit() async {
-    if (_submitting || !_formKey.currentState!.validate()) return;
+    if (_submitting) return;
+    final invalidFields = _formKey.currentState!.validateGranularly();
+    if (invalidFields.isNotEmpty) {
+      final field = invalidFields.first;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (field.mounted) {
+          Scrollable.ensureVisible(field.context, alignment: 0.15);
+        }
+      });
+      return;
+    }
 
     FocusScope.of(context).unfocus();
     setState(() {
@@ -71,105 +81,119 @@ class _AuthFormState extends State<AuthForm> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
-      child: LayoutBuilder(
-        builder: (context, constraints) => SingleChildScrollView(
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: (constraints.maxHeight - 48).clamp(
-                0.0,
-                double.infinity,
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_submitting,
+    child: Scaffold(
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) => SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: (constraints.maxHeight - 36).clamp(
+                  0.0,
+                  double.infinity,
+                ),
               ),
-            ),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 440),
-                child: AutofillGroup(
-                  onDisposeAction: AutofillContextAction.cancel,
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const Row(
-                          children: [
-                            CircleAvatar(
-                              radius: 22,
-                              backgroundColor: pine,
-                              foregroundColor: lime,
-                              child: Icon(Icons.restaurant_menu, size: 22),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 440),
+                  child: AutofillGroup(
+                    onDisposeAction: AutofillContextAction.cancel,
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Row(
+                            children: [
+                              SmartPantryMark(size: 36),
+                              SizedBox(width: 12),
+                              Flexible(
+                                child: Text(
+                                  'Smart Pantry',
+                                  style: TextStyle(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 20),
+                          Semantics(
+                            header: true,
+                            child: Text(
+                              widget.heading,
+                              style: editorial.copyWith(fontSize: 32),
                             ),
-                            SizedBox(width: 12),
-                            Flexible(
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            widget.description,
+                            style: Theme.of(context).textTheme.bodyLarge
+                                ?.copyWith(color: leaf),
+                          ),
+                          const SizedBox(height: 20),
+                          ...widget.buildFields(_submit, _submitting),
+                          if (_error case final error?) ...[
+                            const SizedBox(height: 12),
+                            Semantics(
+                              liveRegion: true,
                               child: Text(
-                                'Smart Pantry',
+                                error,
                                 style: TextStyle(
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w700,
+                                  color: Theme.of(context).colorScheme.error,
                                 ),
                               ),
                             ),
                           ],
-                        ),
-                        const SizedBox(height: 24),
-                        Semantics(
-                          header: true,
-                          child: PageHeading(
-                            widget.heading,
-                            widget.description,
-                          ),
-                        ),
-                        ...widget.buildFields(_submit, _submitting),
-                        if (_error case final error?) ...[
                           const SizedBox(height: 12),
-                          Semantics(
-                            liveRegion: true,
-                            child: Text(
-                              error,
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
-                              ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(48, 48),
                             ),
+                            onPressed: _submitting ? null : _submit,
+                            child: _submitting
+                                ? Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const SizedBox.square(
+                                        dimension: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Flexible(
+                                        child: Text(widget.pendingLabel),
+                                      ),
+                                    ],
+                                  )
+                                : Text(widget.actionLabel),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 4,
+                            children: [
+                              if (widget.prompt case final prompt?)
+                                Text(prompt),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  minimumSize: const Size(48, 48),
+                                ),
+                                onPressed: _submitting
+                                    ? null
+                                    : widget.onLinkPressed,
+                                child: Text(widget.linkLabel),
+                              ),
+                            ],
                           ),
                         ],
-                        const SizedBox(height: 20),
-                        FilledButton(
-                          onPressed: _submitting ? null : _submit,
-                          child: _submitting
-                              ? Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const SizedBox.square(
-                                      dimension: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Flexible(child: Text(widget.pendingLabel)),
-                                  ],
-                                )
-                              : Text(widget.actionLabel),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          alignment: WrapAlignment.center,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 4,
-                          children: [
-                            Text(widget.prompt),
-                            TextButton(
-                              onPressed: _submitting
-                                  ? null
-                                  : widget.onLinkPressed,
-                              child: Text(widget.linkLabel),
-                            ),
-                          ],
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -182,14 +206,53 @@ class _AuthFormState extends State<AuthForm> {
   );
 }
 
+class AuthEmailField extends StatelessWidget {
+  const AuthEmailField({
+    required this.controller,
+    required this.enabled,
+    required this.autofillHint,
+    this.onSubmitted,
+    this.focusNode,
+    this.nextFocus,
+    super.key,
+  });
+
+  final TextEditingController controller;
+  final bool enabled;
+  final String autofillHint;
+  final VoidCallback? onSubmitted;
+  final FocusNode? focusNode;
+  final FocusNode? nextFocus;
+
+  @override
+  Widget build(BuildContext context) => TextFormField(
+    controller: controller,
+    focusNode: focusNode,
+    onEditingComplete: nextFocus?.requestFocus,
+    enabled: enabled,
+    keyboardType: TextInputType.emailAddress,
+    textInputAction: onSubmitted == null
+        ? TextInputAction.next
+        : TextInputAction.done,
+    autofillHints: [autofillHint],
+    autocorrect: false,
+    enableSuggestions: false,
+    onFieldSubmitted: onSubmitted == null ? null : (_) => onSubmitted!(),
+    validator: validateEmail,
+    decoration: const InputDecoration(labelText: 'Email', errorMaxLines: 3),
+  );
+}
+
 class AuthPasswordField extends StatefulWidget {
   const AuthPasswordField({
     required this.label,
     required this.controller,
     required this.validator,
     required this.enabled,
-    required this.autofillHint,
+    this.autofillHint,
     this.onSubmitted,
+    this.focusNode,
+    this.nextFocus,
     super.key,
   });
 
@@ -197,8 +260,10 @@ class AuthPasswordField extends StatefulWidget {
   final TextEditingController controller;
   final FormFieldValidator<String> validator;
   final bool enabled;
-  final String autofillHint;
+  final String? autofillHint;
   final VoidCallback? onSubmitted;
+  final FocusNode? focusNode;
+  final FocusNode? nextFocus;
 
   @override
   State<AuthPasswordField> createState() => _AuthPasswordFieldState();
@@ -210,12 +275,14 @@ class _AuthPasswordFieldState extends State<AuthPasswordField> {
   @override
   Widget build(BuildContext context) => TextFormField(
     controller: widget.controller,
+    focusNode: widget.focusNode,
+    onEditingComplete: widget.nextFocus?.requestFocus,
     enabled: widget.enabled,
     obscureText: _obscureText,
     autocorrect: false,
     enableSuggestions: false,
     keyboardType: TextInputType.visiblePassword,
-    autofillHints: [widget.autofillHint],
+    autofillHints: widget.autofillHint == null ? null : [widget.autofillHint!],
     textInputAction: widget.onSubmitted == null
         ? TextInputAction.next
         : TextInputAction.done,
@@ -225,6 +292,7 @@ class _AuthPasswordFieldState extends State<AuthPasswordField> {
     validator: widget.validator,
     decoration: InputDecoration(
       labelText: widget.label,
+      errorMaxLines: 3,
       suffixIcon: IconButton(
         tooltip:
             '${_obscureText ? 'Show' : 'Hide'} ${widget.label.toLowerCase()}',

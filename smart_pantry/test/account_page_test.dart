@@ -107,9 +107,82 @@ void main() {
     expect(find.text('ÉG'), findsOneWidget);
     expect(find.text('Élodie   Green'), findsOneWidget);
     expect(find.text('alex@example.test'), findsOneWidget);
-    expect(find.text('Profile information'), findsOneWidget);
+    expect(find.text('Personal information'), findsOneWidget);
     expect(find.text('About Smart Pantry'), findsOneWidget);
     expect(find.byType(BackButton), findsOneWidget);
+  });
+
+  testWidgets('Unavailable deletion is hidden at large text sizes', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final auth = await _account(tester);
+
+    await tester.ensureVisible(find.text('Log out'));
+    await tester.pumpAndSettle();
+    expect(find.text('Account actions'), findsOneWidget);
+    expect(find.textContaining('deletion'), findsNothing);
+    expect(find.text('Delete account'), findsNothing);
+    expect(find.text('Log out'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(auth.logoutAttempts, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('About shows build metadata, privacy information and licenses', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await _account(tester);
+    await _tapText(tester, 'Application information');
+    const version = String.fromEnvironment('FLUTTER_BUILD_NAME');
+    const build = String.fromEnvironment('FLUTTER_BUILD_NUMBER');
+    final versionLabel = version.isEmpty
+        ? 'Version unavailable'
+        : 'Version $version${build.isEmpty ? '' : ' (build $build)'}';
+    await tester.scrollUntilVisible(find.text(versionLabel), 150);
+    await tester.pumpAndSettle();
+    expect(find.text(versionLabel), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Misr International University'),
+      150,
+    );
+    expect(find.text('CSC422 Mobile Programming'), findsOneWidget);
+    expect(find.text('Misr International University'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.text('Privacy information'), 150);
+    await _tapText(tester, 'Privacy information');
+    expect(find.text('Development-stage privacy information'), findsOneWidget);
+    await tester.scrollUntilVisible(find.textContaining('their owner'), 150);
+    expect(find.textContaining('their owner'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Password and account options'),
+      150,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining(
+        'permanent account deletion are currently unavailable',
+      ),
+      findsOneWidget,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.text('Open-source licenses'), 150);
+    await _tapText(tester, 'Open-source licenses');
+    expect(find.byType(LicensePage), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Missing display name shows a person icon and can be set', (

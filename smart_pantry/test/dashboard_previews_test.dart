@@ -181,4 +181,27 @@ void main() {
     }
     expect(tester.takeException(), isNull);
   });
+  testWidgets(
+    'Featured hero opens the first recipe directly at large text sizes',
+    (tester) async {
+      final matches = matchRecipes(starterRecipes, demoPantry());
+      final opened = <RecipeMatch>[];
+      final tabs = <int>[];
+      await _mount(
+        tester,
+        size: const Size(320, 780),
+        textScale: 2,
+        matches: matches,
+        onRecipe: opened.add,
+        onOpen: tabs.add,
+      );
+      final action = find.text('View featured recipe');
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      expect(opened, [matches.first]);
+      expect(tabs, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

@@ -40,6 +40,34 @@ The isolated regression suite checks owner CRUD, collection queries, cross-user 
 
 Keep the existing model conventions. `FoodItem` and `ShoppingItem` use string IDs, names, units, and double quantities. `FoodItem` carries category, location, and an expiration date. `ShoppingItem` carries purchase state. Existing name normalization trims whitespace, folds case, and collapses internal whitespace. Coordinate ingredient names, compatible units, date semantics, and Firestore field serialization before integrating persistence.
 
+## Permanent account deletion prerequisites
+
+Account deletion is unavailable in the app. The current Spark project has billing disabled and no approved durable deletion service. The deployed Firestore rules match the repository file and authorize access by UID. They have no mechanism to fence writes while a UID is being deleted.
+
+### Cleanup inventory for owner approval
+
+The table lists the approved paths. Feature owners must confirm production records, any additional storage, and any background writers before the cleanup scope is approved.
+
+| Owner | Known data | Confirmation needed |
+| --- | --- | --- |
+| Member 1 | Firebase Auth identity and `users/{uid}`, including the `profilePictureThumbnail` JPEG Blob. Display name and email also live on the Auth identity. | Confirm the profile schema and any retained deletion-job metadata. Coordinate retries and session invalidation. |
+| Member 2 | `users/{uid}/pantryItems/{itemId}` | Confirm child paths and any import or sync writer that could repopulate pantry records. |
+| Member 3 | `users/{uid}/settings/notifications` is the only approved document in `settings`. | Confirm any additional persisted preferences or scheduled notifications, and how to stop or clear them. |
+| Member 4 | `users/{uid}/shoppingItems/{itemId}` | Confirm child paths and any source that could recreate shopping items. |
+| Member 5 | `users/{uid}/mealPlans/{planId}` | Confirm child paths and any retained user-specific recipe or meal plan data outside this path. |
+
+### Required execution and completion checks
+
+1. Require recent email/password reauthentication and explicit confirmation. The deletion service must obtain the target UID and recent authentication time from the verified session. The app must discard an unsubmitted request if the signed-in UID changes. An accepted job stays bound to its original UID and continues independently of the app. Passwords must stay in the Auth reauthentication step.
+2. Start or resume one durable job per UID. Block client reads and writes under the target UID with an approved rules change that also covers queued writes from offline devices. Feature owners must stop any background writers that can bypass client rules.
+3. Delete and verify each approved path in bounded, retryable steps. Deleting the parent document leaves its subcollections intact. Record progress outside the profile tree so an interrupted job can resume after the profile is gone.
+4. Delete the Auth identity only after cleanup is verified. Keep the access block in force for residual sessions. If data cleanup or Auth deletion fails, record the incomplete state and retry from the last verified step. Show completion only after both cleanup and identity removal are confirmed. The existing auth gate must retire the protected routes and previous UID state.
+5. Verify retries, concurrent and offline writes, stale tokens, no access from another UID, and the Android Back behavior using disposable emulator identities before exposing a destructive action.
+
+Firebase Auth and Firestore do not share an atomic delete transaction. Auth deletion revokes refresh tokens, but previously issued ID tokens can remain usable until expiry if access checks accept them. An identity deleted outside this workflow can also leave orphaned records that require authorized cleanup. A Firebase-hosted worker or the Delete User Data extension requires Blaze. The extension runs after Auth deletion, so it would still need an approved way to track cleanup completion. An alternative trusted backend and any rule changes require separate approval. Keep privileged credentials on the approved backend.
+
+[Firestore deletion behavior](https://firebase.google.com/docs/firestore/manage-data/delete-data) · [Firebase session lifetime](https://firebase.google.com/docs/auth/admin/manage-sessions) · [Delete User Data extension](https://firebase.google.com/docs/extensions/official/delete-user-data) · [Firebase Functions and Extensions billing](https://firebase.google.com/docs/functions/faq-and-troubleshooting)
+
 ## Local Auth and Firestore verification
 
 Run these commands from `smart_pantry`. The loopback-only configuration uses the demo project `demo-smart-pantry` and the repository’s proposed `firestore.rules`. It starts Auth on port 19099 and Firestore on port 18080.
@@ -48,6 +76,11 @@ Run these commands from `smart_pantry`. The loopback-only configuration uses the
 firebase.cmd emulators:exec --only auth,firestore --project demo-smart-pantry --config firebase.emulators.json "node test/firestore_emulator_test.mjs"
 ```
 
+Run the deletion feasibility audit with disposable loopback identities.
+
+```powershell
+firebase.cmd emulators:exec --only auth,firestore --project demo-smart-pantry --config firebase.emulators.json "node test/account_deletion_emulator_test.mjs"
+```
 For interactive checks, start the emulators in one terminal, then run the Android build from a second terminal.
 
 ```powershell

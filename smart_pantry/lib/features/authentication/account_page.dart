@@ -1,9 +1,17 @@
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers/firebase_providers.dart';
 import '../../theme/pantry_theme.dart';
+import '../../widgets/smart_pantry_mark.dart';
+import 'about_smart_pantry_page.dart';
+import 'auth_actions.dart';
+import 'change_password_dialog.dart';
+import 'profile_avatar.dart';
+import 'profile_picture_controls.dart';
+import 'profile_picture_store.dart';
 
 class AccountPage extends ConsumerStatefulWidget {
   const AccountPage({this.user, super.key});
@@ -48,6 +56,27 @@ class _AccountPageState extends ConsumerState<AccountPage> {
         .showSnackBar(const SnackBar(content: Text('Display name updated.')));
   }
 
+  Future<void> _openChangePassword(User profile) async {
+    final auth = ref.read(firebaseAuthProvider);
+    final changed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ChangePasswordDialog(
+        onChange: (current, replacement) => changePassword(
+          auth,
+          uid: profile.uid,
+          currentPassword: current,
+          newPassword: replacement,
+        ),
+      ),
+    );
+    if (!mounted || changed != true || auth.currentUser?.uid != profile.uid) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Password changed.')));
+  }
+
   Future<void> _confirmLogout(User profile) async {
     if (_signingOut) return;
     final confirmed = await showDialog<bool>(
@@ -90,78 +119,95 @@ class _AccountPageState extends ConsumerState<AccountPage> {
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !_signingOut,
-    child: Scaffold(
-      appBar: AppBar(
-        leading: const BackButton(),
-        title: const Text('Account', style: editorial),
-      ),
-      body: SafeArea(
-        top: false,
-        child: StreamBuilder<User?>(
-          stream: _profileChanges,
-          initialData: widget.user,
-          builder: (context, snapshot) {
-            final profile = snapshot.data;
-            return SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 520),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 18,
-                    children: [
-                      if (widget.user == null) ...[
-                        const _ProfileHeader(name: 'Guest', initials: null),
-                        _about,
-                      ] else if (profile != null &&
-                          profile.uid == widget.user?.uid)
-                        ..._signedInContent(profile)
-                      else
-                        _about,
-                      if (widget.user == null)
-                        const Text(
-                          'You’re browsing a local demo. Changes last until the app closes.',
-                          style: TextStyle(color: leaf),
-                        ),
-                    ],
+  Widget build(BuildContext context) {
+    final uid = widget.user?.uid;
+    final picture = uid == null
+        ? const AsyncData<Uint8List?>(null)
+        : ref.watch(profilePictureProvider(uid));
+    return PopScope(
+      canPop: !_signingOut,
+      child: Scaffold(
+        appBar: AppBar(
+          leading: const BackButton(),
+          title: const Text('Account', style: editorial),
+        ),
+        body: SafeArea(
+          top: false,
+          child: StreamBuilder<User?>(
+            stream: _profileChanges,
+            initialData: widget.user,
+            builder: (context, snapshot) {
+              final profile = snapshot.data;
+              return SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 18,
+                      children: [
+                        if (widget.user == null) ...[
+                          const _ProfileHeader(name: 'Guest', initials: null),
+                          _about,
+                        ] else if (profile != null &&
+                            profile.uid == widget.user?.uid)
+                          ..._signedInContent(profile, picture)
+                        else
+                          _about,
+                        if (widget.user == null)
+                          const Text(
+                            'You’re browsing a local demo. Changes last until the app closes.',
+                            style: TextStyle(color: leaf),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
-  static const _about = _AccountPanel(
+  Widget get _about => _AccountPanel(
     title: 'About Smart Pantry',
     children: [
-      Text(
-        'Smart Pantry helps you keep track of food, plan shopping, and find recipes for what you have.',
+      const Row(
+        spacing: 10,
+        children: [
+          SmartPantryMark(size: 36),
+          Expanded(
+            child: Text(
+              SmartPantryMark.tagline,
+              style: TextStyle(color: leaf, fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+      TextButton(
+        onPressed: () => Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(builder: (_) => const AboutSmartPantryPage()),
+        ),
+        child: const Text('Application information'),
       ),
     ],
   );
 
-  List<Widget> _signedInContent(User profile) {
+  List<Widget> _signedInContent(User profile, AsyncValue<Uint8List?> picture) {
     final name = profile.displayName?.trim() ?? '';
-    final words = name.split(RegExp(r'\s+'));
-    final initials = name.isEmpty
-        ? null
-        : (words.first.characters.first +
-                  (words.length > 1 ? words.last.characters.first : ''))
-              .toUpperCase();
 
     return [
       _ProfileHeader(
         name: name.isEmpty ? 'Signed in' : name,
-        initials: initials,
+        initials: profileInitials(profile.displayName),
+        picture: picture.value,
       ),
+      ProfilePictureControls(uid: profile.uid, picture: picture),
       _AccountPanel(
-        title: 'Profile information',
+        title: 'Personal information',
         children: [
           const Text(
             'Email address',
@@ -179,26 +225,53 @@ class _AccountPageState extends ConsumerState<AccountPage> {
           ),
         ],
       ),
-      _about,
-      if (_logoutError case final error?) _AccountErrorMessage(error),
-      OutlinedButton(
-        style: OutlinedButton.styleFrom(
-          foregroundColor: clay,
-          side: const BorderSide(color: clay),
-          minimumSize: const Size(48, 48),
+      if (profile.email?.isNotEmpty == true)
+        _AccountPanel(
+          title: 'Security',
+          children: [
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48)),
+              onPressed: _signingOut
+                  ? null
+                  : () => _openChangePassword(profile),
+              icon: const Icon(Icons.lock_outline),
+              label: const Text('Change password'),
+            ),
+          ],
         ),
-        onPressed: _signingOut ? null : () => _confirmLogout(profile),
-        child: Text(_signingOut ? 'Logging out…' : 'Log out'),
+      _about,
+      _AccountPanel(
+        title: 'Account actions',
+        children: [
+          if (_logoutError case final error?) _AccountErrorMessage(error),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: clay,
+                side: const BorderSide(color: clay),
+                minimumSize: const Size(48, 48),
+              ),
+              onPressed: _signingOut ? null : () => _confirmLogout(profile),
+              child: Text(_signingOut ? 'Logging out…' : 'Log out'),
+            ),
+          ),
+        ],
       ),
     ];
   }
 }
 
 class _ProfileHeader extends StatelessWidget {
-  const _ProfileHeader({required this.name, required this.initials});
+  const _ProfileHeader({
+    required this.name,
+    required this.initials,
+    this.picture,
+  });
 
   final String name;
   final String? initials;
+  final Uint8List? picture;
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
@@ -211,25 +284,7 @@ class _ProfileHeader extends StatelessWidget {
       child: Column(
         spacing: 12,
         children: [
-          ExcludeSemantics(
-            child: CircleAvatar(
-              radius: 32,
-              backgroundColor: pine,
-              foregroundColor: paper,
-              child: initials == null
-                  ? const Icon(Icons.person_outline, size: 30)
-                  : SizedBox.square(
-                      dimension: 38,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          initials!,
-                          style: editorial.copyWith(color: paper, fontSize: 24),
-                        ),
-                      ),
-                    ),
-            ),
-          ),
+          ProfileAvatar(radius: 32, initials: initials, picture: picture),
           Semantics(
             header: true,
             child: Text(
@@ -366,6 +421,8 @@ String _accountError(Object error, String summary) {
   final detail = switch (code) {
     'network-request-failed' => 'Check your connection and try again.',
     'too-many-requests' => 'Wait a moment and try again.',
+
+    'invalid-user-token' ||
     'session-changed' ||
     'user-token-expired' ||
     'requires-recent-login' => 'Sign in again and try again.',

@@ -95,7 +95,10 @@ void main() {
     expect(find.text('Account A'), findsOneWidget);
     expect(find.text('a@example.test'), findsOneWidget);
 
-    await tester.tap(find.text('Log out'));
+    final logout = find.text('Log out');
+    await tester.ensureVisible(logout);
+    await tester.pumpAndSettle();
+    await tester.tap(logout);
     await tester.pumpAndSettle();
     await tester.tap(
       find.descendant(
@@ -158,4 +161,26 @@ void main() {
     expect(message('too-many-requests'), contains('Too many'));
     expect(message('some-unknown-code'), isNot(contains('private')));
   });
+  testWidgets(
+    'Session connection failure explains retry without calling logout',
+    (tester) async {
+      final auth = await _mountApp(tester);
+      final user = _User('a', 'Account A', 'a@example.test');
+      await _emit(tester, auth, user);
+      auth.states.addError(
+        FirebaseAuthException(code: 'network-request-failed'),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(auth.currentUser, same(user));
+      expect(find.text('Check your connection and try again.'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+      await tester.tap(find.text('Try again'));
+      await tester.pump();
+      await _emit(tester, auth, user);
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(find.text('Welcome back, Account!'), findsOneWidget);
+    },
+  );
 }
