@@ -112,7 +112,7 @@ class _SessionAppState extends ConsumerState<_SessionApp> {
           // Recreate the navigator and shell on every UID change. No old route or
           // in-memory feature state can survive a sign-out or account switch.
           return _pantryApp(
-            _PantryShell(user: user),
+            _PantryShell(user: user, auth: ref.read(firebaseAuthProvider)),
             key: ValueKey(('signed-in', user.uid)),
           );
         },
@@ -121,8 +121,42 @@ class _SessionAppState extends ConsumerState<_SessionApp> {
       );
 }
 
+// Profile changes update the greeting without changing the auth route.
+class _DashboardProfile extends StatefulWidget {
+  const _DashboardProfile({
+    required this.user,
+    required this.auth,
+    required this.builder,
+  });
+
+  final User? user;
+  final FirebaseAuth? auth;
+  final Widget Function(String? displayName) builder;
+
+  @override
+  State<_DashboardProfile> createState() => _DashboardProfileState();
+}
+
+class _DashboardProfileState extends State<_DashboardProfile> {
+  late final _profiles = widget.auth?.userChanges();
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<User?>(
+    stream: _profiles,
+    initialData: widget.user,
+    builder: (context, snapshot) {
+      final profile = snapshot.data;
+      return widget.builder(
+        profile?.uid == widget.user?.uid ? profile?.displayName : null,
+      );
+    },
+  );
+}
+
 class _PantryShell extends StatefulWidget {
-  const _PantryShell({this.user});
+  const _PantryShell({this.user, this.auth});
+
+  final FirebaseAuth? auth;
 
   final User? user;
 
@@ -179,13 +213,18 @@ class _PantryShellState extends State<_PantryShell> {
         showRecipe(context, match, _addMissing);
 
     final page = switch (_selected) {
-      0 => DashboardPage(
-        pantryCount: _pantry.length,
-        urgent: urgent,
-        shoppingCount: _shopping.where((item) => !item.isPurchased).length,
-        recommendations: recommendations,
-        openRecipe: openRecipe,
-        open: _open,
+      0 => _DashboardProfile(
+        user: widget.user,
+        auth: widget.auth,
+        builder: (displayName) => DashboardPage(
+          displayName: displayName,
+          pantryCount: _pantry.length,
+          urgent: urgent,
+          shoppingCount: _shopping.where((item) => !item.isPurchased).length,
+          recommendations: recommendations,
+          openRecipe: openRecipe,
+          open: _open,
+        ),
       ),
       1 => PantryPage(
         items: _pantry,
