@@ -1,0 +1,182 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../models/food_item.dart';
+import '../../../widgets/pantry_widgets.dart';
+import '../pantry_query.dart';
+import '../providers/pantry_provider.dart';
+import '../services/pantry_service.dart';
+import '../widgets/category_filter.dart';
+import '../widgets/empty_pantry_state.dart';
+import '../widgets/food_item_card.dart';
+import '../widgets/food_search_bar.dart';
+import '../widgets/storage_location_filter.dart';
+import 'add_food_screen.dart';
+import 'edit_food_screen.dart';
+
+class PantryScreen extends ConsumerWidget {
+  const PantryScreen({super.key});
+
+  Future<void> _openAdd(BuildContext context) {
+    return Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const AddFoodScreen()));
+  }
+
+  Future<void> _openEdit(BuildContext context, FoodItem item) {
+    return Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => EditFoodScreen(item: item)),
+    );
+  }
+
+  Future<void> _confirmDelete(
+    BuildContext context,
+    WidgetRef ref,
+    FoodItem item,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Delete ${item.name}?'),
+        content: const Text(
+          'This removes the item from your pantry. This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await ref.read(pantryServiceProvider).deleteFoodItem(item.id);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Deleted ${item.name}.')));
+    } on PantryException catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final pantry = ref.watch(pantryItemsProvider);
+    final visible = ref.watch(filteredPantryItemsProvider);
+    final sort = ref.watch(pantrySortProvider);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const PageHeading(
+          'My pantry',
+          'Keep track of what’s in your kitchen.',
+        ),
+        FilledButton.icon(
+          onPressed: pantry.hasError && pantry.error is PantryUnauthenticatedException
+              ? null
+              : () => _openAdd(context),
+          icon: const Icon(Icons.add),
+          label: const Text('Add food'),
+        ),
+        const SizedBox(height: 16),
+        const FoodSearchBar(),
+        const SizedBox(height: 16),
+        pantry.when(
+          skipLoadingOnReload: pantry.retrying,
+          skipError: pantry.hasValue,
+          loading: () => const Padding(
+            padding: EdgeInsets.symmetric(vertical: 48),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+          error: (error, _) => _PantryError(
+            message: error is PantryException ? error.message : '$error',
+            onRetry: () => ref.invalidate(pantryItemsProvider),
+          ),
+          data: (allItems) {
+            final items = visible.value ?? allItems;
+            if (allItems.isEmpty) {
+              return const EmptyPantryState();
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                CategoryFilter(
+                  extraValues: allItems.map((item) => item.category),
+                ),
+                const SizedBox(height: 12),
+                StorageLocationFilter(
+                  extraValues: allItems.map((item) => item.storageLocation),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<PantrySort>(
+                  initialValue: sort,
+                  decoration: const InputDecoration(labelText: 'Sort by'),
+                  items: const [
+                    DropdownMenuItem(
+                      value: PantrySort.name,
+                      child: Text('Name A–Z'),
+                    ),
+                    DropdownMenuItem(
+                      value: PantrySort.expirationDate,
+                      child: Text('Expiration date (earliest first)'),
+                    ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) {
+                      ref.read(pantrySortProvider.notifier).select(value);
+                    }
+                  },
+                ),
+                const SizedBox(height: 16),
+                if (items.isEmpty)
+                  const EmptyPantryState(
+                    title: 'No matching items.',
+                    description:
+                        'Try a different search, or clear the category and storage filters.',
+                  )
+                else
+                  for (final item in items)
+                    FoodItemCard(
+                      item: item,
+                      onEdit: () => _openEdit(context, item),
+                      onDelete: () => _confirmDelete(context, ref, item),
+                    ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+class _PantryError extends StatelessWidget {
+  const _PantryError({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 32),
+      child: Column(
+        children: [
+          Text(message, textAlign: TextAlign.center),
+          const SizedBox(height: 12),
+          TextButton(onPressed: onRetry, child: const Text('Try again')),
+        ],
+      ),
+    );
+  }
+}
