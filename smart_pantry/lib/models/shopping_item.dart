@@ -34,9 +34,33 @@ class ShoppingItem {
 String normalizeShoppingUnit(String unit) {
   final normalized = unit.trim().toLowerCase();
 
-  if (normalized == 'pcs' || normalized == 'pieces') {
-    return 'pieces';
-  }
+  switch (normalized) {
+    case 'g':
+    case 'gram':
+    case 'grams':
+      return 'g';
 
-  return normalized;
+    case 'kg':
+    case 'kilogram':
+    case 'kilograms':
+      return 'kg';
+
+    case 'ml':
+    case 'milliliter':
+    case 'milliliters':
+      return 'ml';
+
+    case 'l':
+    case 'liter':
+    case 'liters':
+      return 'l';
+
+    case 'pcs':
+    case 'piece':
+    case 'pieces':
+      return 'pieces';
+
+    default:
+      return normalized;
+  }
 }

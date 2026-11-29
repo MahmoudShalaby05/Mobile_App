@@ -1,15 +1,18 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../features/recipes/recipe.dart';
 import '../features/shopping/shopping_repository.dart';
 import '../models/shopping_item.dart';
 import 'firebase_providers.dart';
 
+/// Identifies a specific authenticated Shopping List session.
 class ShoppingSession {
   final String uid;
 
   ShoppingSession({required this.uid});
 }
 
+/// Provides the shared Shopping List repository.
 final shoppingRepositoryProvider = Provider<ShoppingRepository>((ref) {
   final firestore = ref.watch(firestoreProvider);
   final auth = ref.watch(firebaseAuthProvider);
@@ -17,6 +20,9 @@ final shoppingRepositoryProvider = Provider<ShoppingRepository>((ref) {
   return ShoppingRepository(firestore: firestore, auth: auth);
 });
 
+/// Represents the current authenticated Shopping List session.
+///
+/// A null value represents a signed-out user.
 final shoppingSessionProvider = Provider<AsyncValue<ShoppingSession?>>((ref) {
   final authState = ref.watch(authStateProvider);
 
@@ -38,6 +44,7 @@ final shoppingSessionProvider = Provider<AsyncValue<ShoppingSession?>>((ref) {
   );
 });
 
+/// Indicates that an operation belongs to an inactive session.
 class ShoppingSessionInactiveException implements Exception {
   const ShoppingSessionInactiveException();
 
@@ -47,6 +54,9 @@ class ShoppingSessionInactiveException implements Exception {
   }
 }
 
+/// Checks whether the requested session is still active.
+///
+/// Session identity is used instead of only comparing user IDs.
 bool _isShoppingSessionActive(
   AsyncValue<ShoppingSession?> currentSession,
   ShoppingSession requestedSession,
@@ -63,10 +73,14 @@ bool _isShoppingSessionActive(
   );
 }
 
+/// Disables automatic retry for the Shopping List stream.
+///
+/// The interface provides an explicit retry action.
 Duration? _shoppingItemsRetry(int retryCount, Object error) {
   return null;
 }
 
+/// Watches the Shopping List for a specific authenticated session.
 final shoppingItemsProvider = StreamProvider.autoDispose
     .family<ShoppingListSnapshot, ShoppingSession>((ref, session) {
       final currentSession = ref.watch(shoppingSessionProvider);
@@ -80,6 +94,86 @@ final shoppingItemsProvider = StreamProvider.autoDispose
       return repository.watchItems(session.uid);
     }, retry: _shoppingItemsRetry);
 
+/// Exposes the current authenticated user's Shopping List.
+///
+/// Loading and error states are preserved.
+/// A null value represents a signed-out user.
+/// Previous session data is never returned as current data.
+final currentShoppingItemsProvider =
+    Provider.autoDispose<AsyncValue<ShoppingListSnapshot?>>((ref) {
+      final sessionState = ref.watch(shoppingSessionProvider);
+
+      return sessionState.when(
+        skipLoadingOnRefresh: false,
+        skipLoadingOnReload: false,
+        skipError: false,
+
+        loading: () => const AsyncLoading<ShoppingListSnapshot?>(),
+
+        error: (error, stackTrace) {
+          return AsyncError<ShoppingListSnapshot?>(error, stackTrace);
+        },
+
+        data: (session) {
+          if (session == null) {
+            return const AsyncData<ShoppingListSnapshot?>(null);
+          }
+
+          final itemsState = ref.watch(shoppingItemsProvider(session));
+
+          return itemsState.when(
+            skipLoadingOnRefresh: false,
+            skipLoadingOnReload: false,
+            skipError: false,
+
+            loading: () => const AsyncLoading<ShoppingListSnapshot?>(),
+
+            error: (error, stackTrace) {
+              return AsyncError<ShoppingListSnapshot?>(error, stackTrace);
+            },
+
+            data: (snapshot) {
+              return AsyncData<ShoppingListSnapshot?>(snapshot);
+            },
+          );
+        },
+      );
+    });
+
+/// Returns the number of unpurchased shopping items.
+///
+/// A successfully loaded empty list returns zero.
+/// A signed-out user returns null.
+/// Loading and error states are preserved.
+final shoppingUnpurchasedCountProvider = Provider.autoDispose<AsyncValue<int?>>(
+  (ref) {
+    final shoppingState = ref.watch(currentShoppingItemsProvider);
+
+    return shoppingState.when(
+      skipLoadingOnRefresh: false,
+      skipLoadingOnReload: false,
+      skipError: false,
+
+      loading: () => const AsyncLoading<int?>(),
+
+      error: (error, stackTrace) {
+        return AsyncError<int?>(error, stackTrace);
+      },
+
+      data: (snapshot) {
+        if (snapshot == null) {
+          return const AsyncData<int?>(null);
+        }
+
+        final count = snapshot.items.where((item) => !item.isPurchased).length;
+
+        return AsyncData<int?>(count);
+      },
+    );
+  },
+);
+
+/// Performs Shopping List mutations for an authenticated session.
 class ShoppingMutationController {
   final ShoppingRepository _repository;
   final ShoppingSession _session;
@@ -91,12 +185,14 @@ class ShoppingMutationController {
     required this._isSessionActive,
   });
 
+  /// Rejects operations belonging to an inactive session.
   void _requireActiveSession() {
     if (!_isSessionActive()) {
       throw const ShoppingSessionInactiveException();
     }
   }
 
+  /// Validates the session before and after a mutation.
   Future<void> _runMutation(Future<void> Function() operation) async {
     _requireActiveSession();
 
@@ -110,12 +206,14 @@ class ShoppingMutationController {
     _requireActiveSession();
   }
 
+  /// Allocates a Firestore document ID for a new shopping item.
   String allocateItemId() {
     _requireActiveSession();
 
     return _repository.allocateItemId(_session.uid);
   }
 
+  /// Adds a new shopping item.
   Future<void> addItem({
     required String itemId,
     required String name,
@@ -129,13 +227,12 @@ class ShoppingMutationController {
         name: name,
         quantity: quantity,
         unit: unit,
+        requireActiveSession: _requireActiveSession,
       );
     });
   }
 
-  /// Updates the editable fields of an existing shopping item.
-  ///
-  /// The original item is supplied for stale-edit protection.
+  /// Updates editable fields using stale-edit protection.
   Future<void> updateItem({
     required String itemId,
     required String name,
@@ -151,6 +248,7 @@ class ShoppingMutationController {
         quantity: quantity,
         unit: unit,
         originalItem: originalItem,
+        requireActiveSession: _requireActiveSession,
       );
     });
   }
@@ -165,6 +263,19 @@ class ShoppingMutationController {
         uid: _session.uid,
         itemId: itemId,
         isPurchased: isPurchased,
+        requireActiveSession: _requireActiveSession,
+      );
+    });
+  }
+
+  /// Adds missing recipe ingredients to the authenticated
+  /// user's Shopping List.
+  Future<void> addMissingIngredients({required List<Ingredient> ingredients}) {
+    return _runMutation(() {
+      return _repository.addMissingIngredients(
+        uid: _session.uid,
+        ingredients: ingredients,
+        requireActiveSession: _requireActiveSession,
       );
     });
   }
@@ -172,15 +283,18 @@ class ShoppingMutationController {
   /// Deletes an existing shopping item.
   Future<void> deleteItem({required String itemId}) {
     return _runMutation(() {
-      return _repository.deleteItem(uid: _session.uid, itemId: itemId);
+      return _repository.deleteItem(
+        uid: _session.uid,
+        itemId: itemId,
+        requireActiveSession: _requireActiveSession,
+      );
     });
   }
 }
 
 /// Provides a mutation controller for a particular session.
 ///
-/// All controllers reuse the shared ShoppingRepository,
-/// preserving its per-user mutation queue.
+/// The controller must remain active throughout an operation.
 final shoppingMutationControllerProvider = Provider.autoDispose
     .family<ShoppingMutationController, ShoppingSession>((ref, session) {
       final currentSession = ref.watch(shoppingSessionProvider);

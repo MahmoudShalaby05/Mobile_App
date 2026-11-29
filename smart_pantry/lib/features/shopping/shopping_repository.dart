@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../../models/food_item.dart';
 import '../../models/shopping_item.dart';
+import '../recipes/recipe.dart';
 import 'shopping_item_firestore.dart';
 
 class ShoppingListSnapshot {
@@ -87,15 +88,25 @@ class ShoppingRepository {
 
   Future<void> _runMutation(
     String uid,
-    Future<void> Function() operation,
-  ) async {
-    _requireAuthenticatedUser(uid);
+    Future<void> Function() operation, {
+    void Function()? requireActiveSession,
+  }) async {
+    _requireAuthenticatedUser(uid, requireActiveSession: requireActiveSession);
 
     final previous = _mutationTails[uid] ?? Future<void>.value();
 
     final result = previous.then<void>((_) async {
-      _requireAuthenticatedUser(uid);
+      _requireAuthenticatedUser(
+        uid,
+        requireActiveSession: requireActiveSession,
+      );
+
       await operation();
+
+      _requireAuthenticatedUser(
+        uid,
+        requireActiveSession: requireActiveSession,
+      );
     });
 
     final tail = result.then<void>(
@@ -259,7 +270,12 @@ class ShoppingRepository {
     return null;
   }
 
-  void _requireAuthenticatedUser(String uid) {
+  void _requireAuthenticatedUser(
+    String uid, {
+    void Function()? requireActiveSession,
+  }) {
+    requireActiveSession?.call();
+
     final currentUser = _auth.currentUser;
 
     if (currentUser == null) {
@@ -366,7 +382,15 @@ class ShoppingRepository {
     required String name,
     required double quantity,
     required String unit,
+    void Function()? requireActiveSession,
   }) {
+    void requireActiveUser() {
+      _requireAuthenticatedUser(
+        uid,
+        requireActiveSession: requireActiveSession,
+      );
+    }
+
     return _runMutation(uid, () async {
       final document = _shoppingDocument(uid, itemId);
 
@@ -382,7 +406,7 @@ class ShoppingRepository {
 
       final items = await _getServerItems(uid);
 
-      _requireAuthenticatedUser(uid);
+      requireActiveUser();
 
       if (items.any((item) => item.id == itemId)) {
         throw ShoppingItemAlreadyExistsException(itemId);
@@ -391,11 +415,11 @@ class ShoppingRepository {
       _requireNoDuplicate(items: items, name: name, unit: unit);
 
       await _runTransaction((transaction) async {
-        _requireAuthenticatedUser(uid);
+        requireActiveUser();
 
         final existingDocument = await transaction.get(document);
 
-        _requireAuthenticatedUser(uid);
+        requireActiveUser();
 
         if (existingDocument.exists) {
           throw ShoppingItemAlreadyExistsException(itemId);
@@ -403,7 +427,7 @@ class ShoppingRepository {
 
         transaction.set(document, data);
       });
-    });
+    }, requireActiveSession: requireActiveSession);
   }
 
   Future<void> updateItem({
@@ -413,7 +437,15 @@ class ShoppingRepository {
     required double quantity,
     required String unit,
     required ShoppingItem originalItem,
+    void Function()? requireActiveSession,
   }) {
+    void requireActiveUser() {
+      _requireAuthenticatedUser(
+        uid,
+        requireActiveSession: requireActiveSession,
+      );
+    }
+
     return _runMutation(uid, () async {
       final document = _shoppingDocument(uid, itemId);
 
@@ -432,14 +464,14 @@ class ShoppingRepository {
 
       final items = await _getServerItems(uid);
 
-      _requireAuthenticatedUser(uid);
+      requireActiveUser();
 
       await _runTransaction((transaction) async {
-        _requireAuthenticatedUser(uid);
+        requireActiveUser();
 
         final existingDocument = await transaction.get(document);
 
-        _requireAuthenticatedUser(uid);
+        requireActiveUser();
 
         if (!existingDocument.exists) {
           throw ShoppingItemNotFoundException(itemId);
@@ -465,27 +497,35 @@ class ShoppingRepository {
 
         transaction.update(document, data);
       });
-    });
+    }, requireActiveSession: requireActiveSession);
   }
 
   Future<void> setPurchased({
     required String uid,
     required String itemId,
     required bool isPurchased,
+    void Function()? requireActiveSession,
   }) {
+    void requireActiveUser() {
+      _requireAuthenticatedUser(
+        uid,
+        requireActiveSession: requireActiveSession,
+      );
+    }
+
     return _runMutation(uid, () async {
       final document = _shoppingDocument(uid, itemId);
 
       final items = isPurchased ? <ShoppingItem>[] : await _getServerItems(uid);
 
-      _requireAuthenticatedUser(uid);
+      requireActiveUser();
 
       await _runTransaction((transaction) async {
-        _requireAuthenticatedUser(uid);
+        requireActiveUser();
 
         final existingDocument = await transaction.get(document);
 
-        _requireAuthenticatedUser(uid);
+        requireActiveUser();
 
         if (!existingDocument.exists) {
           throw ShoppingItemNotFoundException(itemId);
@@ -511,19 +551,137 @@ class ShoppingRepository {
 
         transaction.update(document, {'isPurchased': isPurchased});
       });
-    });
+    }, requireActiveSession: requireActiveSession);
   }
 
-  Future<void> deleteItem({required String uid, required String itemId}) {
+  Future<void> addMissingIngredients({
+    required String uid,
+    required List<Ingredient> ingredients,
+    void Function()? requireActiveSession,
+  }) {
+    final requestedIngredients = List<Ingredient>.unmodifiable(ingredients);
+
+    void requireActiveUser() {
+      _requireAuthenticatedUser(
+        uid,
+        requireActiveSession: requireActiveSession,
+      );
+    }
+
+    return _runMutation(uid, () async {
+      // Validate all ingredients before writing.
+      for (final ingredient in requestedIngredients) {
+        ShoppingItemFirestore.toFirestore(
+          ShoppingItem(
+            'validation',
+            ingredient.name,
+            ingredient.quantity,
+            ingredient.unit,
+          ),
+        );
+      }
+
+      for (final ingredient in requestedIngredients) {
+        requireActiveUser();
+
+        final items = await _getServerItems(uid);
+
+        requireActiveUser();
+
+        final existingItem = findDuplicateItem(
+          items: items,
+          name: ingredient.name,
+          unit: ingredient.unit,
+        );
+
+        if (existingItem == null) {
+          final itemId = allocateItemId(uid);
+
+          final document = _shoppingDocument(uid, itemId);
+
+          final newItem = ShoppingItem(
+            itemId,
+            ingredient.name.trim(),
+            ingredient.quantity,
+            ingredient.unit,
+          );
+
+          final data = ShoppingItemFirestore.toFirestore(newItem);
+
+          await _runTransaction((transaction) async {
+            requireActiveUser();
+
+            final existingDocument = await transaction.get(document);
+
+            requireActiveUser();
+
+            if (existingDocument.exists) {
+              throw ShoppingItemAlreadyExistsException(itemId);
+            }
+
+            transaction.set(document, data);
+          });
+
+          continue;
+        }
+
+        final document = _shoppingDocument(uid, existingItem.id);
+
+        await _runTransaction((transaction) async {
+          requireActiveUser();
+
+          final existingDocument = await transaction.get(document);
+
+          requireActiveUser();
+
+          if (!existingDocument.exists) {
+            throw ShoppingItemNotFoundException(existingItem.id);
+          }
+
+          final currentItem = _decodeDocument(
+            existingDocument.id,
+            existingDocument.data()!,
+          );
+
+          if (currentItem.isPurchased ||
+              normalizeName(currentItem.name) !=
+                  normalizeName(ingredient.name) ||
+              normalizeShoppingUnit(currentItem.unit) !=
+                  normalizeShoppingUnit(ingredient.unit)) {
+            throw StaleShoppingItemException(currentItem);
+          }
+
+          if (currentItem.quantity >= ingredient.quantity) {
+            return;
+          }
+
+          transaction.update(document, {'quantity': ingredient.quantity});
+        });
+      }
+    }, requireActiveSession: requireActiveSession);
+  }
+
+  Future<void> deleteItem({
+    required String uid,
+    required String itemId,
+    void Function()? requireActiveSession,
+  }) {
+    void requireActiveUser() {
+      _requireAuthenticatedUser(
+        uid,
+        requireActiveSession: requireActiveSession,
+      );
+    }
+
     return _runMutation(uid, () async {
       final document = _shoppingDocument(uid, itemId);
 
       await _runTransaction((transaction) async {
-        _requireAuthenticatedUser(uid);
+        requireActiveUser();
 
         final existingDocument = await transaction.get(document);
 
-        _requireAuthenticatedUser(uid);
+        requireActiveUser();
 
         if (!existingDocument.exists) {
           throw ShoppingItemNotFoundException(itemId);
@@ -531,6 +689,6 @@ class ShoppingRepository {
 
         transaction.delete(document);
       });
-    });
+    }, requireActiveSession: requireActiveSession);
   }
 }

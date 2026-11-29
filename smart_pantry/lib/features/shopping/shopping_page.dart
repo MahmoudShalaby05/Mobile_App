@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../models/food_item.dart';
@@ -5,7 +7,13 @@ import '../../models/shopping_item.dart';
 import '../../widgets/pantry_widgets.dart';
 import 'add_shopping_item_dialog.dart';
 
-class ShoppingPage extends StatelessWidget {
+typedef ShoppingAddCallback = FutureOr<ShoppingItem?> Function(
+  String name,
+  double quantity,
+  String unit,
+);
+
+class ShoppingPage extends StatefulWidget {
   const ShoppingPage({
     required this.items,
     required this.pantry,
@@ -13,16 +21,21 @@ class ShoppingPage extends StatelessWidget {
     required this.onAddItem,
     required this.onEditItem,
     required this.onDeleteItem,
+    this.createAddCallback,
     super.key,
   });
 
   final List<ShoppingItem> items;
   final List<FoodItem> pantry;
-  final ShoppingItem? Function(ShoppingItem item) toggle;
-  final ShoppingItem? Function(String name, double quantity, String unit)
-  onAddItem;
 
-  final ShoppingItem? Function(
+  final FutureOr<ShoppingItem?> Function(ShoppingItem item) toggle;
+
+  final ShoppingAddCallback onAddItem;
+
+  /// Optionally creates a separate callback for each Add Item dialog.
+  final ShoppingAddCallback Function()? createAddCallback;
+
+  final FutureOr<ShoppingItem?> Function(
     ShoppingItem item,
     String name,
     double quantity,
@@ -30,85 +43,207 @@ class ShoppingPage extends StatelessWidget {
   )
   onEditItem;
 
-  final ValueChanged<ShoppingItem> onDeleteItem;
+  final FutureOr<void> Function(ShoppingItem item) onDeleteItem;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      const PageHeading('Shopping list', 'Check off groceries as you shop.'),
-      const SizedBox(height: 12),
+  State<ShoppingPage> createState() => _ShoppingPageState();
+}
 
-      FilledButton.icon(
-        onPressed: () {
-          showDialog(
-            context: context,
-            builder: (context) {
-              return AddShoppingItemDialog(onAdd: onAddItem);
+class _ShoppingPageState extends State<ShoppingPage> {
+  bool _isBusy = false;
+
+  DialogRoute<void>? _activeDialogRoute;
+
+  /// Opens a dialog owned by this Shopping Page.
+  Future<void> _showOwnedDialog({
+    required WidgetBuilder builder,
+    bool barrierDismissible = false,
+  }) async {
+    if (!mounted) {
+      return;
+    }
+
+    final navigator = Navigator.of(context, rootNavigator: true);
+
+    final route = DialogRoute<void>(
+      context: context,
+      builder: builder,
+      barrierDismissible: barrierDismissible,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+    );
+
+    _activeDialogRoute = route;
+
+    try {
+      await navigator.push(route);
+    } finally {
+      if (identical(_activeDialogRoute, route)) {
+        _activeDialogRoute = null;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    final route = _activeDialogRoute;
+    _activeDialogRoute = null;
+
+    if (route != null) {
+      final navigator = route.navigator;
+
+      // Remove only the dialog owned by this page.
+      // Wait until the current widget update has finished.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (navigator != null &&
+            navigator.mounted &&
+            identical(route.navigator, navigator) &&
+            route.isActive) {
+          navigator.removeRoute(route);
+        }
+      });
+    }
+
+    super.dispose();
+  }
+
+  Future<void> _openAddDialog() async {
+    if (_isBusy) {
+      return;
+    }
+
+    setState(() {
+      _isBusy = true;
+    });
+
+    try {
+      final onAdd = widget.createAddCallback?.call() ?? widget.onAddItem;
+
+      await _showOwnedDialog(
+        builder: (context) {
+          return AddShoppingItemDialog(onAdd: onAdd);
+        },
+      );
+    } catch (_) {
+      if (mounted) {
+        _showOperationError(
+          'Could not open the Add Item dialog. '
+          'Please try again.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isBusy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _openEditDialog(ShoppingItem item) async {
+    if (_isBusy) {
+      return;
+    }
+
+    setState(() {
+      _isBusy = true;
+    });
+
+    final onEdit = widget.onEditItem;
+
+    try {
+      await _showOwnedDialog(
+        builder: (context) {
+          return AddShoppingItemDialog(
+            existingItem: item,
+            onAdd: (name, quantity, unit) {
+              return onEdit(item, name, quantity, unit);
             },
           );
         },
-        icon: const Icon(Icons.add),
-        label: const Text('Add Item'),
-      ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isBusy = false;
+        });
+      }
+    }
+  }
 
-      const SizedBox(height: 12),
-      if (items.isEmpty) const Text('Your shopping list is empty.'),
-      for (final item in items)
-        Card(
-          color: Colors.white,
-          elevation: 0,
-          child: Row(
-            children: [
-              Expanded(
-                child: CheckboxListTile(
-                  value: item.isPurchased,
-                  onChanged: (_) {
-                    final duplicate = toggle(item);
+  Future<void> _toggleItem(ShoppingItem item) async {
+    if (_isBusy) {
+      return;
+    }
 
-                    if (duplicate != null) {
-                      _showDuplicateWarning(context, duplicate);
-                    }
-                  },
-                  title: Text(item.name),
-                  subtitle: Text(_details(item)),
-                ),
-              ),
+    setState(() {
+      _isBusy = true;
+    });
 
-              IconButton(
-                tooltip: 'Edit Item',
-                icon: const Icon(Icons.edit_outlined),
-                onPressed: () {
-                  showDialog(
-                    context: context,
-                    builder: (context) {
-                      return AddShoppingItemDialog(
-                        existingItem: item,
-                        onAdd: (name, quantity, unit) {
-                          return onEditItem(item, name, quantity, unit);
-                        },
-                      );
-                    },
-                  );
-                },
-              ),
+    try {
+      final duplicate = await widget.toggle(item);
 
-              IconButton(
-                tooltip: 'Delete Item',
-                icon: const Icon(Icons.delete_outline),
-                onPressed: () {
-                  _confirmDelete(context, item);
-                },
-              ),
-            ],
-          ),
-        ),
-    ],
-  );
+      if (!mounted) {
+        return;
+      }
 
-  void _showDuplicateWarning(BuildContext context, ShoppingItem duplicate) {
-    showDialog<void>(
-      context: context,
+      if (duplicate != null) {
+        await _showDuplicateWarning(duplicate);
+      }
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+
+      _showOperationError(
+        'Could not update the shopping item. '
+        'Please try again.',
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isBusy = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _confirmDelete(ShoppingItem item) async {
+    if (_isBusy) {
+      return;
+    }
+
+    setState(() {
+      _isBusy = true;
+    });
+
+    final onDelete = widget.onDeleteItem;
+
+    try {
+      await _showOwnedDialog(
+        builder: (context) {
+          return _DeleteShoppingItemDialog(
+            item: item,
+            onDelete: () => onDelete(item),
+          );
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isBusy = false;
+        });
+      }
+    }
+  }
+
+  void _showOperationError(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _showDuplicateWarning(ShoppingItem duplicate) {
+    return _showOwnedDialog(
+      barrierDismissible: true,
       builder: (context) {
         return AlertDialog(
           title: const Text('Cannot Uncheck Item'),
@@ -130,35 +265,8 @@ class ShoppingPage extends StatelessWidget {
     );
   }
 
-  void _confirmDelete(BuildContext context, ShoppingItem item) {
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('Delete Shopping Item'),
-          content: Text('Are you sure you want to delete ${item.name}?'),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(context);
-              },
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                onDeleteItem(item);
-                Navigator.pop(context);
-              },
-              child: const Text('Delete'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
   String _details(ShoppingItem item) {
-    final stock = pantry
+    final stock = widget.pantry
         .where(
           (food) =>
               food.daysRemaining >= 0 &&
@@ -167,9 +275,169 @@ class ShoppingPage extends StatelessWidget {
                   normalizeShoppingUnit(item.unit),
         )
         .fold(0.0, (total, food) => total + food.quantity);
+
     final requested = '${quantityLabel(item.quantity)} ${item.unit}';
+
     return stock > 0
-        ? '$requested · ${quantityLabel(stock)} ${item.unit} in pantry'
+        ? '$requested · ${quantityLabel(stock)} '
+              '${item.unit} in pantry'
         : requested;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const PageHeading('Shopping list', 'Check off groceries as you shop.'),
+
+        const SizedBox(height: 12),
+
+        FilledButton.icon(
+          onPressed: _isBusy ? null : _openAddDialog,
+          icon: const Icon(Icons.add),
+          label: const Text('Add Item'),
+        ),
+
+        const SizedBox(height: 12),
+
+        if (widget.items.isEmpty) const Text('Your shopping list is empty.'),
+
+        for (final item in widget.items)
+          Card(
+            key: ValueKey(item.id),
+            color: Colors.white,
+            elevation: 0,
+            child: Row(
+              children: [
+                Expanded(
+                  child: CheckboxListTile(
+                    value: item.isPurchased,
+                    onChanged: _isBusy ? null : (_) => _toggleItem(item),
+                    title: Text(item.name),
+                    subtitle: Text(_details(item)),
+                  ),
+                ),
+
+                IconButton(
+                  tooltip: 'Edit Item',
+                  icon: const Icon(Icons.edit_outlined),
+                  onPressed: _isBusy ? null : () => _openEditDialog(item),
+                ),
+
+                IconButton(
+                  tooltip: 'Delete Item',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: _isBusy ? null : () => _confirmDelete(item),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _DeleteShoppingItemDialog extends StatefulWidget {
+  const _DeleteShoppingItemDialog({required this.item, required this.onDelete});
+
+  final ShoppingItem item;
+  final FutureOr<void> Function() onDelete;
+
+  @override
+  State<_DeleteShoppingItemDialog> createState() =>
+      _DeleteShoppingItemDialogState();
+}
+
+class _DeleteShoppingItemDialogState extends State<_DeleteShoppingItemDialog> {
+  bool _isDeleting = false;
+  String? _errorMessage;
+
+  Future<void> _delete() async {
+    if (_isDeleting) {
+      return;
+    }
+
+    setState(() {
+      _isDeleting = true;
+      _errorMessage = null;
+    });
+
+    try {
+      await widget.onDelete();
+
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+
+      Navigator.of(context).pop();
+    } catch (_) {
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+
+      setState(() {
+        _errorMessage =
+            'Could not delete the shopping item. '
+            'Please try again.';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isDeleting = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_isDeleting,
+      child: AlertDialog(
+        title: const Text('Delete Shopping Item'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Are you sure you want to delete '
+              '${widget.item.name}?',
+            ),
+
+            if (_errorMessage != null) ...[
+              const SizedBox(height: 16),
+
+              Text(
+                _errorMessage!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ],
+          ],
+        ),
+
+        actions: [
+          TextButton(
+            onPressed: _isDeleting
+                ? null
+                : () {
+                    Navigator.of(context).pop();
+                  },
+            child: const Text('Cancel'),
+          ),
+
+          FilledButton(
+            onPressed: _isDeleting ? null : _delete,
+            child: _isDeleting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('Delete'),
+          ),
+        ],
+      ),
+    );
   }
 }
