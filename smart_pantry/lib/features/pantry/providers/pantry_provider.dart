@@ -13,9 +13,18 @@ final pantryServiceProvider = Provider<PantryService>((ref) {
   );
 });
 
+/// UID of the signed-in user, or null while signed out, loading, or when
+/// Firebase is unavailable. Pantry view state rebuilds when it changes so one
+/// account's search and filters never carry over to the next.
+final _pantryUserIdProvider = Provider<String?>((ref) {
+  return ref.watch(authStateProvider.select((session) => session.value?.uid));
+});
+
 /// Real-time pantry stream for the active UID.
 ///
-/// Signed-out sessions emit [PantryUnauthenticatedException]. Other members
+/// Signed-out sessions emit [PantryUnauthenticatedException]. When Firebase is
+/// not configured (guest mode on web/desktop) the error is a [PantryException]
+/// with [pantryUnavailableMessage]; nothing is saved remotely. Other members
 /// should watch this provider and read [FoodItem] fields they need:
 /// - Member 3: [FoodItem.id], [FoodItem.name], [FoodItem.expirationDate]
 /// - Member 4: [FoodItem.id], [FoodItem.name], [FoodItem.quantity], [FoodItem.unit]
@@ -30,13 +39,21 @@ final pantryItemsProvider = StreamProvider<List<FoodItem>>((ref) {
       return ref.watch(pantryServiceProvider).watchFoodItems();
     },
     loading: () => const Stream.empty(),
-    error: (error, stackTrace) => Stream.error(error, stackTrace),
+    error: (error, stackTrace) => Stream.error(
+      error is PantryException
+          ? error
+          : PantryException(pantryErrorMessage(error), cause: error),
+      stackTrace,
+    ),
   );
 });
 
 class PantrySearchQuery extends Notifier<String> {
   @override
-  String build() => '';
+  String build() {
+    ref.watch(_pantryUserIdProvider);
+    return '';
+  }
 
   void setQuery(String value) => state = value;
 
@@ -48,7 +65,10 @@ final pantrySearchQueryProvider =
 
 class SelectedPantryCategory extends Notifier<String?> {
   @override
-  String? build() => null;
+  String? build() {
+    ref.watch(_pantryUserIdProvider);
+    return null;
+  }
 
   void select(String? value) => state = value;
 
@@ -62,7 +82,10 @@ final selectedCategoryProvider =
 
 class SelectedStorageLocation extends Notifier<String?> {
   @override
-  String? build() => null;
+  String? build() {
+    ref.watch(_pantryUserIdProvider);
+    return null;
+  }
 
   void select(String? value) => state = value;
 
@@ -76,7 +99,10 @@ final selectedStorageLocationProvider =
 
 class PantrySortSelection extends Notifier<PantrySort> {
   @override
-  PantrySort build() => PantrySort.expirationDate;
+  PantrySort build() {
+    ref.watch(_pantryUserIdProvider);
+    return PantrySort.expirationDate;
+  }
 
   void select(PantrySort value) => state = value;
 }
@@ -84,6 +110,36 @@ class PantrySortSelection extends Notifier<PantrySort> {
 final pantrySortProvider = NotifierProvider<PantrySortSelection, PantrySort>(
   PantrySortSelection.new,
 );
+
+/// IDs of pantry items whose delete request is still running.
+class PantryPendingDeletes extends Notifier<Set<String>> {
+  @override
+  Set<String> build() {
+    ref.watch(_pantryUserIdProvider);
+    return const <String>{};
+  }
+
+  /// Deletes [item] from the signed-in user's pantry.
+  ///
+  /// Returns false without contacting Firestore when a delete for the same
+  /// item is already running. Errors are rethrown as reported by
+  /// [PantryService.deleteFoodItem].
+  Future<bool> delete(FoodItem item) async {
+    if (state.contains(item.id)) return false;
+    state = {...state, item.id};
+    try {
+      await ref.read(pantryServiceProvider).deleteFoodItem(item.id);
+      return true;
+    } finally {
+      if (ref.mounted) state = {...state}..remove(item.id);
+    }
+  }
+}
+
+final pantryPendingDeletesProvider =
+    NotifierProvider<PantryPendingDeletes, Set<String>>(
+      PantryPendingDeletes.new,
+    );
 
 /// Search, filters, and sort applied to the live pantry list.
 final filteredPantryItemsProvider = Provider<AsyncValue<List<FoodItem>>>((ref) {

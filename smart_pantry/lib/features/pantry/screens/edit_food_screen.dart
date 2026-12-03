@@ -39,11 +39,13 @@ class EditFoodScreen extends ConsumerWidget {
                       SnackBar(content: Text('Updated ${updated.name}.')),
                     );
                     Navigator.of(context).pop(true);
-                  } on PantryException catch (error) {
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(SnackBar(content: Text(error.message)));
+                  } catch (error) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(pantryErrorMessage(error))),
+                      );
+                    }
+                    // Tell the form the save failed so it re-enables.
                     rethrow;
                   }
                 },

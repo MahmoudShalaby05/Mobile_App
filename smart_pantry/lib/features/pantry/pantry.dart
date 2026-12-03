@@ -10,6 +10,8 @@
 /// - [selectedCategoryProvider] → `String?`
 /// - [selectedStorageLocationProvider] → `String?`
 /// - [pantrySortProvider] → [PantrySort]
+/// - [pantryPendingDeletesProvider] → `Set<String>` of item IDs being deleted
+/// - [pantryErrorMessage] → user-facing text for any pantry error
 ///
 /// Usage after a signed-in session:
 /// ```dart
