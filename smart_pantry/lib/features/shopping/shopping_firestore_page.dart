@@ -10,9 +10,16 @@ import 'shopping_page.dart';
 import 'shopping_repository.dart';
 
 class ShoppingFirestorePage extends ConsumerWidget {
-  const ShoppingFirestorePage({required this.pantry, super.key});
+  const ShoppingFirestorePage({
+    required this.pantry,
+    this.onPurchased,
+    super.key,
+  });
 
   final List<FoodItem> pantry;
+
+  /// Called after an item was successfully checked off.
+  final ValueChanged<ShoppingItem>? onPurchased;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -48,6 +55,7 @@ class ShoppingFirestorePage extends ConsumerWidget {
           key: ObjectKey(session),
           session: session,
           pantry: pantry,
+          onPurchased: onPurchased,
         );
       },
     );
@@ -58,11 +66,13 @@ class _AuthenticatedShoppingPage extends ConsumerWidget {
   const _AuthenticatedShoppingPage({
     required this.session,
     required this.pantry,
+    this.onPurchased,
     super.key,
   });
 
   final ShoppingSession session;
   final List<FoodItem> pantry;
+  final ValueChanged<ShoppingItem>? onPurchased;
 
   Future<ShoppingItem?> _handleDuplicate(
     Future<void> Function() operation,
@@ -166,11 +176,12 @@ class _AuthenticatedShoppingPage extends ConsumerWidget {
               },
 
               toggle: (item) {
-                return _handleDuplicate(() {
-                  return controller.setPurchased(
+                return _handleDuplicate(() async {
+                  await controller.setPurchased(
                     itemId: item.id,
                     isPurchased: !item.isPurchased,
                   );
+                  if (!item.isPurchased) onPurchased?.call(item);
                 });
               },
 
