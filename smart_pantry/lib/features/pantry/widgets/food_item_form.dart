@@ -13,6 +13,9 @@ class FoodItemForm extends StatefulWidget {
   });
 
   final FoodItem? initial;
+
+  /// Persists the item. Throw to signal failure: the form then re-enables so
+  /// the user can retry. The caller is responsible for showing feedback.
   final Future<void> Function(FoodItem item) onSubmit;
   final String submitLabel;
 
@@ -78,19 +81,24 @@ class _FoodItemFormState extends State<FoodItemForm> {
     try {
       await widget.onSubmit(item);
     } catch (_) {
+      // The failure was already reported by onSubmit; allow another attempt.
       if (mounted) setState(() => _saving = false);
-      rethrow;
     }
   }
 
   Future<void> _pickDate() async {
     final now = DateTime.now();
     final initial = _expirationDate ?? now;
+    // Keep an existing (possibly long-expired or far-future) date selectable.
+    var firstDate = DateTime(now.year - 1);
+    var lastDate = DateTime(now.year + 10);
+    if (initial.isBefore(firstDate)) firstDate = initial;
+    if (initial.isAfter(lastDate)) lastDate = initial;
     final selected = await showDatePicker(
       context: context,
       initialDate: initial,
-      firstDate: DateTime(now.year - 1),
-      lastDate: DateTime(now.year + 10),
+      firstDate: firstDate,
+      lastDate: lastDate,
     );
     if (selected != null) {
       setState(() {

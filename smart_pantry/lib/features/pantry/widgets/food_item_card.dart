@@ -8,12 +8,17 @@ class FoodItemCard extends StatelessWidget {
     required this.item,
     this.onEdit,
     this.onDelete,
+    this.deleting = false,
     super.key,
   });
 
   final FoodItem item;
   final VoidCallback? onEdit;
   final VoidCallback? onDelete;
+
+  /// True while a delete request for this item is running. The delete action
+  /// is replaced by a progress indicator so it cannot be sent twice.
+  final bool deleting;
 
   @override
   Widget build(BuildContext context) {
@@ -53,9 +58,20 @@ class FoodItemCard extends StatelessWidget {
                 IconButton(
                   tooltip: 'Edit ${item.name}',
                   icon: const Icon(Icons.edit_outlined),
-                  onPressed: onEdit,
+                  onPressed: deleting ? null : onEdit,
                 ),
-              if (onDelete != null)
+              if (deleting)
+                Tooltip(
+                  message: 'Deleting ${item.name}',
+                  child: const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: SizedBox.square(
+                      dimension: 24,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                )
+              else if (onDelete != null)
                 IconButton(
                   tooltip: 'Delete ${item.name}',
                   icon: const Icon(Icons.delete_outline),

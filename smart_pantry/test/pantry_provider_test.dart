@@ -25,9 +25,10 @@ void main() {
 
     final subscription = container.listen(pantryItemsProvider, (_, _) {});
     addTearDown(subscription.close);
+    // The raw stream keeps Firestore order; only the filtered view sorts.
     expect(
       (await container.read(pantryItemsProvider.future)).map((item) => item.name),
-      ['Tomato', 'Milk'],
+      ['Milk', 'Tomato'],
     );
     expect(
       container.read(filteredPantryItemsProvider).value?.map((item) => item.name),

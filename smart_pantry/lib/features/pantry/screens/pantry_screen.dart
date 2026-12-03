@@ -55,16 +55,18 @@ class PantryScreen extends ConsumerWidget {
     );
     if (confirmed != true) return;
     try {
-      await ref.read(pantryServiceProvider).deleteFoodItem(item.id);
-      if (!context.mounted) return;
+      final deleted = await ref
+          .read(pantryPendingDeletesProvider.notifier)
+          .delete(item);
+      if (!deleted || !context.mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('Deleted ${item.name}.')));
-    } on PantryException catch (error) {
+    } catch (error) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
+      ).showSnackBar(SnackBar(content: Text(pantryErrorMessage(error))));
     }
   }
 
@@ -73,6 +75,10 @@ class PantryScreen extends ConsumerWidget {
     final pantry = ref.watch(pantryItemsProvider);
     final visible = ref.watch(filteredPantryItemsProvider);
     final sort = ref.watch(pantrySortProvider);
+    final deleting = ref.watch(pantryPendingDeletesProvider);
+    // Adding needs a working pantry; signed-out and unconfigured sessions
+    // see the reason in the error state instead.
+    final canAdd = !pantry.hasError || pantry.hasValue;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -82,9 +88,7 @@ class PantryScreen extends ConsumerWidget {
           'Keep track of what’s in your kitchen.',
         ),
         FilledButton.icon(
-          onPressed: pantry.hasError && pantry.error is PantryUnauthenticatedException
-              ? null
-              : () => _openAdd(context),
+          onPressed: canAdd ? () => _openAdd(context) : null,
           icon: const Icon(Icons.add),
           label: const Text('Add food'),
         ),
@@ -99,7 +103,7 @@ class PantryScreen extends ConsumerWidget {
             child: Center(child: CircularProgressIndicator()),
           ),
           error: (error, _) => _PantryError(
-            message: error is PantryException ? error.message : '$error',
+            message: pantryErrorMessage(error),
             onRetry: () => ref.invalidate(pantryItemsProvider),
           ),
           data: (allItems) {
@@ -147,7 +151,9 @@ class PantryScreen extends ConsumerWidget {
                 else
                   for (final item in items)
                     FoodItemCard(
+                      key: ValueKey(item.id),
                       item: item,
+                      deleting: deleting.contains(item.id),
                       onEdit: () => _openEdit(context, item),
                       onDelete: () => _confirmDelete(context, ref, item),
                     ),

@@ -1,6 +1,31 @@
+import 'dart:developer' as developer;
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderException;
+
 import '../../../models/food_item.dart';
+
+/// Shown when Firebase is not configured or initialized on this platform
+/// (for example guest mode on web or desktop). No pantry data is saved.
+const pantryUnavailableMessage =
+    'Pantry sync is unavailable on this device. Sign in on a supported '
+    'device to save pantry items.';
+
+/// User-facing text for any error raised by pantry operations.
+String pantryErrorMessage(Object error) {
+  // Riverpod wraps errors thrown by a dependency (e.g. an uninitialized
+  // Firebase app behind firebaseAuthProvider).
+  while (error is ProviderException) {
+    error = error.exception;
+  }
+  if (error is PantryException) return error.message;
+  if (error is FirebaseException) {
+    if (error.code == 'no-app') return pantryUnavailableMessage;
+    return PantryException.fromFirebase(error).message;
+  }
+  return 'Something went wrong with your pantry. Try again.';
+}
 
 class PantryException implements Exception {
   const PantryException(this.message, {this.cause});
@@ -179,9 +204,9 @@ class PantryService {
 
   Future<FoodItem> addFoodItem(FoodItem item) async {
     final uid = _uid();
-    final payload = item
-        .copyWith(dateAdded: item.dateAdded ?? DateTime.now())
-        .toMap();
+    final payload = _payload(
+      item.copyWith(dateAdded: item.dateAdded ?? DateTime.now()),
+    );
     if (item.id.trim().isEmpty) {
       final id = await _store.add(uid, payload);
       return FoodItem.fromMap(payload, id: id);
@@ -192,10 +217,7 @@ class PantryService {
 
   Future<List<FoodItem>> getFoodItems() async {
     final uid = _uid();
-    final documents = await _store.list(uid);
-    return [
-      for (final document in documents) FoodItem.fromMap(document.data, id: document.id),
-    ];
+    return _readItems(await _store.list(uid));
   }
 
   Future<FoodItem> updateFoodItem(FoodItem item) async {
@@ -203,7 +225,7 @@ class PantryService {
     if (item.id.trim().isEmpty) {
       throw const PantryException('Cannot update a food item without an id.');
     }
-    final payload = item.toMap();
+    final payload = _payload(item);
     await _store.set(uid, item.id, payload);
     return FoodItem.fromMap(payload, id: item.id);
   }
@@ -218,11 +240,43 @@ class PantryService {
 
   Stream<List<FoodItem>> watchFoodItems() {
     final uid = _uid();
-    return _store.watch(uid).map((documents) {
-      return [
-        for (final document in documents)
-          FoodItem.fromMap(document.data, id: document.id),
-      ];
-    });
+    return _store.watch(uid).map(_readItems);
+  }
+
+  /// Validates [item] through the shared model and reports problems as
+  /// [PantryException] so callers handle a single error type.
+  static Map<String, dynamic> _payload(FoodItem item) {
+    try {
+      return item.toMap();
+    } on FormatException catch (error) {
+      throw PantryException(error.message, cause: error);
+    }
+  }
+
+  /// Converts documents, keeping one unreadable record from hiding the rest
+  /// of the pantry. Malformed optional fields (`dateAdded`, `notes`) are read
+  /// as absent; documents missing required fields are skipped and logged.
+  static List<FoodItem> _readItems(List<PantryDocument> documents) {
+    final items = <FoodItem>[];
+    for (final document in documents) {
+      final data = Map<String, dynamic>.of(document.data);
+      final dateAdded = data['dateAdded'];
+      if (dateAdded != null &&
+          dateAdded is! Timestamp &&
+          dateAdded is! DateTime &&
+          (dateAdded is! String || DateTime.tryParse(dateAdded) == null)) {
+        data.remove('dateAdded');
+      }
+      if (data['notes'] is! String) data.remove('notes');
+      try {
+        items.add(FoodItem.fromMap(data, id: document.id));
+      } on FormatException catch (error) {
+        developer.log(
+          'Skipped unreadable pantry item ${document.id}: ${error.message}',
+          name: 'pantry',
+        );
+      }
+    }
+    return items;
   }
 }
