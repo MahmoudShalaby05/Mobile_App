@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_pantry/app.dart';
+import 'package:smart_pantry/features/pantry/providers/pantry_provider.dart';
 import 'package:smart_pantry/providers/firebase_providers.dart';
+import 'package:smart_pantry/providers/shopping_providers.dart';
 
 class _Profile extends Fake implements User {
   _Profile(this.auth, this.uid, this.displayName, this.email);
@@ -77,7 +79,11 @@ Future<_Auth> _account(
   addTearDown(auth.profiles.close);
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [firebaseAuthProvider.overrideWithValue(auth)],
+      overrides: [
+        firebaseAuthProvider.overrideWithValue(auth),
+        pantryItemsProvider.overrideWith((ref) => Stream.value(const [])),
+        shoppingUnpurchasedCountProvider.overrideWithValue(const AsyncData(0)),
+      ],
       child: const SmartPantryApp(authenticationEnabled: true),
     ),
   );

@@ -2,7 +2,7 @@
 
 Branch: `Pantry_feature`
 
-This module does **not** change `lib/app.dart`, authentication, dashboard, Firebase providers, or security rules. Member 1 can mount `PantryScreen` in the pantry tab when ready.
+`lib/app.dart` mounts `PantryScreen` on the Pantry tab for signed-in users and passes their saved pantry to Home, Use First, Shopping, and Recipes. `lib/main.dart`, authentication, dashboard, Firebase providers, and security rules are unchanged.
 
 ## Providers and return types
 
@@ -61,7 +61,13 @@ for (final item in pantry.value ?? const <FoodItem>[]) {
 }
 ```
 
-Replace the demo `PantryPage` in the shell with `const PantryScreen()` after a signed-in user is available. Keep guest mode on the existing demo page until that wiring is approved.
+## App shell
+
+- Signed-in users (Android) see their Firestore pantry on every tab. Loading and errors are shown as such, never as an empty pantry.
+- Guests (web and desktop) keep the in-memory demo `PantryPage`.
+- The shell converts form units (Grams, Milliliters, Liters, Pieces) to the short units used by recipes before matching.
+- Signed-in users use the saved shopping list (`ShoppingFirestorePage`). The Home count and "Add missing to shopping list" use it too. Guests keep the demo list.
+- Checking a shopping item opens `AddFoodScreen` with its name, quantity, and unit filled in. The user confirms the category, storage, and expiration date, and the item is added when they save. Going back leaves it checked without adding it. Unchecking never removes pantry items.
 
 ## Guest mode and error behavior
 

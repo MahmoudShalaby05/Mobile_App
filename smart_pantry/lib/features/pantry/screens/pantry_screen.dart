@@ -78,7 +78,7 @@ class PantryScreen extends ConsumerWidget {
     final deleting = ref.watch(pantryPendingDeletesProvider);
     // Adding needs a working pantry; signed-out and unconfigured sessions
     // see the reason in the error state instead.
-    final canAdd = !pantry.hasError || pantry.hasValue;
+    final canAdd = !pantry.hasError;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -97,7 +97,8 @@ class PantryScreen extends ConsumerWidget {
         const SizedBox(height: 16),
         pantry.when(
           skipLoadingOnReload: pantry.retrying,
-          skipError: pantry.hasValue,
+          // Errors always replace the list: a retained value may belong to the
+          // previously signed-in account.
           loading: () => const Padding(
             padding: EdgeInsets.symmetric(vertical: 48),
             child: Center(child: CircularProgressIndicator()),

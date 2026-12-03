@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_pantry/app.dart';
 import 'package:smart_pantry/models/shopping_item.dart';
@@ -10,7 +11,7 @@ Future<void> openShoppingPage(WidgetTester tester) async {
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
 
-  await tester.pumpWidget(const SmartPantryApp());
+  await tester.pumpWidget(const ProviderScope(child: SmartPantryApp()));
   await tester.pumpAndSettle();
 
   await tester.tap(
@@ -238,6 +239,10 @@ void main() {
       await openShoppingPage(tester);
 
       await tester.tap(shoppingRow('Lemon'));
+      await tester.pumpAndSettle();
+
+      // Checking an item offers to add it to the pantry. Skip that here.
+      await tester.pageBack();
       await tester.pumpAndSettle();
 
       expect(

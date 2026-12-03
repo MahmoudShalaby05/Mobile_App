@@ -11,14 +11,20 @@ import 'features/authentication/profile_picture_store.dart';
 import 'features/dashboard/dashboard_page.dart';
 import 'features/expiration/use_first_page.dart';
 import 'features/pantry/pantry_page.dart';
+import 'features/pantry/providers/pantry_provider.dart';
+import 'features/pantry/screens/add_food_screen.dart';
+import 'features/pantry/screens/pantry_screen.dart';
+import 'features/pantry/services/pantry_service.dart';
 import 'features/recipes/recipe.dart';
 import 'features/recipes/recipe_catalog.dart';
 import 'features/recipes/recipe_matcher.dart';
 import 'features/recipes/recipes_page.dart';
+import 'features/shopping/shopping_firestore_page.dart';
 import 'features/shopping/shopping_page.dart';
 import 'models/food_item.dart';
 import 'models/shopping_item.dart';
 import 'providers/firebase_providers.dart';
+import 'providers/shopping_providers.dart';
 import 'theme/pantry_theme.dart';
 import 'widgets/smart_pantry_mark.dart';
 
@@ -162,6 +168,38 @@ class _DashboardProfileState extends State<_DashboardProfile> {
   );
 }
 
+// Recipes use short units (g, ml, L). The pantry form saves full names (Grams,
+// Milliliters, Liters), so convert them before matching.
+FoodItem _withRecipeUnit(FoodItem item) => item.copyWith(
+  unit: switch (normalizeShoppingUnit(item.unit)) {
+    'l' => 'L',
+    final unit => unit,
+  },
+);
+
+class _DataStatus extends StatelessWidget {
+  const _DataStatus({this.error, this.onRetry});
+
+  /// Message to show instead of the loading indicator.
+  final String? error;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 48),
+    child: Column(
+      children: switch (error) {
+        null => const [CircularProgressIndicator()],
+        final error => [
+          Text(error, textAlign: TextAlign.center),
+          const SizedBox(height: 12),
+          TextButton(onPressed: onRetry, child: const Text('Try again')),
+        ],
+      },
+    ),
+  );
+}
+
 class _PantryShell extends StatefulWidget {
   const _PantryShell({this.user, this.auth});
 
@@ -178,6 +216,7 @@ class _PantryShellState extends State<_PantryShell> {
   final _shopping = [...demoShopping];
   int _selected = 0;
   int _nextShoppingId = 0;
+  int _nextPantryId = 0;
 
   void _open(int index) => setState(() => _selected = index);
   ShoppingItem? _findDuplicateShoppingItem(
@@ -271,6 +310,7 @@ class _PantryShellState extends State<_PantryShell> {
   setState(() {
     _shopping[index] = currentItem.toggle();
   });
+  if (!currentItem.isPurchased) _addPurchasedToPantry(currentItem);
 
   return null;
 }
@@ -279,6 +319,55 @@ class _PantryShellState extends State<_PantryShell> {
     setState(() {
       _shopping.removeWhere((shoppingItem) => shoppingItem.id == item.id);
     });
+  }
+
+  // A shopping item has no expiration date, category or storage place, so the
+  // user completes them before the purchase is added to the pantry.
+  void _addPurchasedToPantry(ShoppingItem item) {
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AddFoodScreen(
+          purchased: item,
+          onSave: widget.user == null ? _addDemoFood : null,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _addDemoFood(FoodItem item) async {
+    setState(
+      () => _pantry.add(item.copyWith(id: 'purchased-${_nextPantryId++}')),
+    );
+  }
+
+  Future<void> _addMissingToSavedList(List<Ingredient> missing) async {
+    final providers = ProviderScope.containerOf(context, listen: false);
+    try {
+      final session = providers.read(shoppingSessionProvider).value;
+      if (session == null) throw const ShoppingSessionInactiveException();
+      // The controller is auto-disposed, so keep it alive while saving.
+      final controller = providers.listen(
+        shoppingMutationControllerProvider(session),
+        (_, _) {},
+      );
+      try {
+        await controller.read().addMissingIngredients(ingredients: missing);
+      } finally {
+        controller.close();
+      }
+      if (mounted) _open(3);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not add the ingredients to your shopping list. '
+            'Please try again.',
+          ),
+        ),
+      );
+    }
   }
 
   void _addMissing(List<Ingredient> missing) {
@@ -312,37 +401,92 @@ class _PantryShellState extends State<_PantryShell> {
     });
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final urgent = _pantry.where((item) => item.isExpiringSoon).toList()
+  // Guests use the in-memory demo data. Signed-in users use their saved pantry
+  // and shopping list. Unavailable data is never shown as empty.
+  Widget _buildPage(BuildContext context) {
+    if (widget.user == null) {
+      return _buildTab(
+        context,
+        _pantry,
+        _shopping.where((item) => !item.isPurchased).length,
+      );
+    }
+    if (_selected == 1) return const PantryScreen();
+    return Consumer(
+      builder: (context, ref, _) {
+        final pantry = ref.watch(pantryItemsProvider);
+        return pantry.when(
+          skipLoadingOnReload: pantry.retrying,
+          loading: () => const _DataStatus(),
+          error: (error, _) => _DataStatus(
+            error: pantryErrorMessage(error),
+            onRetry: () => ref.invalidate(pantryItemsProvider),
+          ),
+          data: (items) {
+            // Only Home shows the shopping count.
+            if (_selected != 0) return _buildTab(context, items, 0);
+            return ref
+                .watch(shoppingUnpurchasedCountProvider)
+                .when(
+                  loading: () => const _DataStatus(),
+                  error: (_, _) => _DataStatus(
+                    error: 'Could not load your shopping list.',
+                    onRetry: () => ref.invalidate(shoppingItemsProvider),
+                  ),
+                  data: (count) => count == null
+                      ? const _DataStatus()
+                      : _buildTab(context, items, count),
+                );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildTab(
+    BuildContext context,
+    List<FoodItem> pantry,
+    int shoppingCount,
+  ) {
+    final urgent = pantry.where((item) => item.isExpiringSoon).toList()
       ..sort((a, b) => a.expirationDate.compareTo(b.expirationDate));
-    final recommendations = matchRecipes(starterRecipes, _pantry);
+    final recommendations = matchRecipes(
+      starterRecipes,
+      pantry.map(_withRecipeUnit).toList(),
+    );
 
-    void openRecipe(RecipeMatch match) =>
-        showRecipe(context, match, _addMissing);
+    void openRecipe(RecipeMatch match) => showRecipe(
+      context,
+      match,
+      widget.user == null ? _addMissing : _addMissingToSavedList,
+    );
 
-    final page = switch (_selected) {
+    return switch (_selected) {
       0 => _DashboardProfile(
         user: widget.user,
         auth: widget.auth,
         builder: (displayName) => DashboardPage(
           displayName: displayName,
-          pantryCount: _pantry.length,
+          pantryCount: pantry.length,
           urgent: urgent,
-          shoppingCount: _shopping.where((item) => !item.isPurchased).length,
+          shoppingCount: shoppingCount,
           recommendations: recommendations,
           openRecipe: openRecipe,
           open: _open,
         ),
       ),
       1 => PantryPage(
-        items: _pantry,
+        items: pantry,
         consume: (item) => setState(() => _pantry.remove(item)),
       ),
-      2 => UseFirstPage(items: _pantry),
+      2 => UseFirstPage(items: pantry),
+      3 when widget.user != null => ShoppingFirestorePage(
+        pantry: pantry,
+        onPurchased: _addPurchasedToPantry,
+      ),
       3 => ShoppingPage(
         items: _shopping,
-        pantry: _pantry,
+        pantry: pantry,
         toggle: _toggleShoppingItem,
         onAddItem: _addShoppingItem,
         onEditItem: _editShoppingItem,
@@ -350,7 +494,10 @@ class _PantryShellState extends State<_PantryShell> {
       ),
       _ => RecipesPage(matches: recommendations, onOpen: openRecipe),
     };
+  }
 
+  @override
+  Widget build(BuildContext context) {
     return PopScope<Object?>(
       canPop: _selected == 0,
       onPopInvokedWithResult: (didPop, _) {
@@ -409,7 +556,10 @@ class _PantryShellState extends State<_PantryShell> {
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 740),
-                child: SizedBox(width: double.infinity, child: page),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: _buildPage(context),
+                ),
               ),
             ),
           ),

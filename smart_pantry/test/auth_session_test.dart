@@ -6,7 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_pantry/app.dart';
 import 'package:smart_pantry/features/authentication/auth_actions.dart';
+import 'package:smart_pantry/features/pantry/pantry.dart';
 import 'package:smart_pantry/providers/firebase_providers.dart';
+import 'package:smart_pantry/providers/shopping_providers.dart';
+
+import 'support/pantry_test_harness.dart';
 
 class _User extends Fake implements User {
   _User(this.uid, this.displayName, this.email);
@@ -41,9 +45,18 @@ class _Auth extends Fake implements FirebaseAuth {
 Future<_Auth> _mountApp(WidgetTester tester) async {
   final auth = _Auth();
   addTearDown(auth.states.close);
+  final store = MemoryPantryDocumentStore();
+  await store.set('a', 'tomato', testFoodItem(name: 'Tomato').toMap());
+  await store.set('b', 'milk', testFoodItem(name: 'Milk').toMap());
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [firebaseAuthProvider.overrideWithValue(auth)],
+      overrides: [
+        firebaseAuthProvider.overrideWithValue(auth),
+        shoppingUnpurchasedCountProvider.overrideWithValue(const AsyncData(0)),
+        pantryServiceProvider.overrideWithValue(
+          PantryService.fromStore(auth: auth, store: store),
+        ),
+      ],
       child: const SmartPantryApp(authenticationEnabled: true),
     ),
   );
@@ -87,9 +100,7 @@ void main() {
     );
     await tester.tap(pantryTab);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Mark Tomato as used'));
-    await tester.pumpAndSettle();
-    expect(find.byTooltip('Mark Tomato as used'), findsNothing);
+    expect(find.byTooltip('Edit Tomato'), findsOneWidget);
     await tester.tap(find.byTooltip('Account'));
     await tester.pumpAndSettle();
     expect(find.text('Account A'), findsOneWidget);
@@ -117,7 +128,7 @@ void main() {
     await _emit(tester, auth, _User('a', 'Account A', 'a@example.test'));
     await tester.tap(pantryTab);
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Mark Tomato as used'), findsOneWidget);
+    expect(find.byTooltip('Edit Tomato'), findsOneWidget);
   });
 
   testWidgets('A UID change drops the previous route and mutable shell state', (
@@ -132,9 +143,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Mark Tomato as used'));
-    await tester.pumpAndSettle();
-    expect(find.byTooltip('Mark Tomato as used'), findsNothing);
+    expect(find.byTooltip('Edit Tomato'), findsOneWidget);
+    expect(find.byTooltip('Edit Milk'), findsNothing);
 
     await tester.tap(find.byTooltip('Account'));
     await tester.pumpAndSettle();
@@ -148,7 +158,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Mark Tomato as used'), findsOneWidget);
+    expect(find.byTooltip('Edit Milk'), findsOneWidget);
+    expect(find.byTooltip('Edit Tomato'), findsNothing);
   });
 
   test('Credential failures avoid account enumeration and raw errors', () {
