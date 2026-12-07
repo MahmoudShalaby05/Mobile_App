@@ -14,10 +14,12 @@ class DashboardPage extends StatelessWidget {
     required this.openRecipe,
     required this.open,
     this.displayName,
+    this.isDemo = true,
     super.key,
   });
 
   final String? displayName;
+  final bool isDemo;
   final int pantryCount;
   final List<FoodItem> urgent;
   final int shoppingCount;
@@ -48,14 +50,15 @@ class DashboardPage extends StatelessWidget {
           style: TextStyle(color: leaf),
         ),
         const SizedBox(height: 18),
-        const Text(
-          'Demo data for this session',
-          style: TextStyle(
-            color: leaf,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
+        if (isDemo)
+          const Text(
+            'Demo data for this session',
+            style: TextStyle(
+              color: leaf,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
           ),
-        ),
         const SizedBox(height: 8),
         _DashboardStats(
           pantryCount: pantryCount,

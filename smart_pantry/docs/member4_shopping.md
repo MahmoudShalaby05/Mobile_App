@@ -442,3 +442,89 @@ The Shopping List module is implemented, committed, pushed, and merged into remo
 The feature branch is retained for reference.
 
 Member 4's implementation is complete. Remaining production integration is coordinated with the responsible team members.
+
+---
+
+## 17. Final Application Integration Update — December 2026
+
+### 17.1 Current implementation status
+
+The Shopping List frontend and backend are now integrated into the normal authenticated Android application.
+
+The application-shell integration was introduced by the existing team implementation in commit `ce4b0d4` and subsequently reviewed and verified by Member 4.
+
+Earlier sections of this document describing pending application-shell integration represent the original implementation and handover stage. The current integration status is provided below.
+
+### 17.2 Integration completion status
+
+| Integration | Current status |
+|---|---|
+| Shopping List frontend | Complete |
+| Shopping List Firestore backend | Complete |
+| Firebase Authentication integration | Complete |
+| Authenticated user Shopping storage | Complete |
+| Dashboard Shopping counter | Complete |
+| Live Pantry stock integration | Complete |
+| Recipe-to-Shopping integration | Complete |
+| Purchase-to-Pantry integration | Implemented and verified locally |
+| Application restart persistence | Verified locally |
+| Account separation | Verified locally |
+| Production Shopping creation | Verified |
+| Production Shopping editing | Verified |
+| Production Shopping deletion | Verified |
+
+### 17.3 Shared-file integration corrections
+
+Following the integration review, limited corrections were introduced in the branch `feature/shopping-integration-fixes`.
+
+The modified source files are:
+
+- `lib/app.dart`
+- `lib/features/dashboard/dashboard_page.dart`
+
+The corrections improve equivalent-unit matching in the local Shopping flow and ensure that authenticated Dashboard data is not incorrectly labeled as demo data.
+
+No additional changes were made to the Shopping repository, Shopping providers, Pantry implementation, Recipe implementation, authentication logic, Firebase configuration, security rules or dependencies.
+
+### 17.4 Verification summary
+
+The normal Android application was verified using both the local Firebase Emulator Suite and the production Firebase project `smart-pantry-10613`.
+
+The planned authenticated Android integration scenarios passed.
+
+Production verification confirmed successful Shopping creation, editing, deletion and Dashboard synchronization.
+
+Static analysis completed with no issues.
+
+The final read-only Codex review identified:
+
+- Critical findings: 0
+- High findings: 0
+- Medium findings: 0
+- Low findings: 1
+
+The remaining low-severity finding concerns equivalent-unit display spelling in the local demo Shopping flow and is non-blocking.
+
+### 17.5 Remaining limitations
+
+- Local demo runtime verification was deferred because the Android authentication interface does not expose guest access.
+- Production purchase-to-Pantry and recipe-write operations were not repeated after successful local verification.
+- Comprehensive production security-rule enforcement was not independently verified.
+- Existing repository concurrency and network-related limitations remain documented.
+- The automatic opening of the Pantry form after marking a Shopping item as purchased remains a usability improvement opportunity for future team discussion.
+
+These limitations do not block the tested authenticated Shopping workflows.
+
+### 17.6 Detailed integration report
+
+For the complete shared-file modification report, verification results, teammate impact assessment and deferred improvements, refer to:
+
+[Member 4 — Shopping List Integration Review and Modification Report](member4_integration_report.md)
+
+### 17.7 Final delivery status
+
+The Shopping List frontend and backend implementation is complete.
+
+The authenticated application integration has been successfully verified in the tested scenarios.
+
+The integration corrections and supporting documentation are ready for final Git delivery and team review.
