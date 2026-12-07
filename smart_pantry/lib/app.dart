@@ -286,34 +286,35 @@ class _PantryShellState extends State<_PantryShell> {
 
     return null;
   }
+
   ShoppingItem? _toggleShoppingItem(ShoppingItem item) {
-  final index = _shopping.indexWhere(
-    (shoppingItem) => shoppingItem.id == item.id,
-  );
-
-  if (index == -1) return null;
-
-  final currentItem = _shopping[index];
-
-  if (currentItem.isPurchased) {
-    final duplicate = _findDuplicateShoppingItem(
-      currentItem.name,
-      currentItem.unit,
-      excludeId: currentItem.id,
+    final index = _shopping.indexWhere(
+      (shoppingItem) => shoppingItem.id == item.id,
     );
 
-    if (duplicate != null) {
-      return duplicate;
+    if (index == -1) return null;
+
+    final currentItem = _shopping[index];
+
+    if (currentItem.isPurchased) {
+      final duplicate = _findDuplicateShoppingItem(
+        currentItem.name,
+        currentItem.unit,
+        excludeId: currentItem.id,
+      );
+
+      if (duplicate != null) {
+        return duplicate;
+      }
     }
+
+    setState(() {
+      _shopping[index] = currentItem.toggle();
+    });
+    if (!currentItem.isPurchased) _addPurchasedToPantry(currentItem);
+
+    return null;
   }
-
-  setState(() {
-    _shopping[index] = currentItem.toggle();
-  });
-  if (!currentItem.isPurchased) _addPurchasedToPantry(currentItem);
-
-  return null;
-}
 
   void _deleteShoppingItem(ShoppingItem item) {
     setState(() {
@@ -377,7 +378,8 @@ class _PantryShellState extends State<_PantryShell> {
           (item) =>
               !item.isPurchased &&
               normalizeName(item.name) == normalizeName(ingredient.name) &&
-              item.unit == ingredient.unit,
+              normalizeShoppingUnit(item.unit) ==
+                  normalizeShoppingUnit(ingredient.unit),
         );
         if (index == -1) {
           _shopping.add(
@@ -467,6 +469,7 @@ class _PantryShellState extends State<_PantryShell> {
         auth: widget.auth,
         builder: (displayName) => DashboardPage(
           displayName: displayName,
+          isDemo: widget.user == null,
           pantryCount: pantry.length,
           urgent: urgent,
           shoppingCount: shoppingCount,
