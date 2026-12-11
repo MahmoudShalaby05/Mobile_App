@@ -13,6 +13,7 @@ import 'package:smart_pantry/features/recipes/recipes_page.dart';
 import 'package:smart_pantry/features/recipes/recipe.dart';
 import 'package:smart_pantry/features/shopping/shopping_page.dart';
 import 'package:smart_pantry/features/shopping/shopping_repository.dart';
+import 'package:smart_pantry/features/pantry/pantry_page.dart' show PantryPage;
 import 'package:smart_pantry/models/shopping_item.dart';
 import 'package:smart_pantry/providers/firebase_providers.dart';
 import 'package:smart_pantry/providers/shopping_providers.dart';
@@ -44,6 +45,13 @@ class _Auth extends Fake implements FirebaseAuth {
 
 class _Store extends MemoryPantryDocumentStore {
   final failing = <String>{};
+  bool failAdds = false;
+
+  @override
+  Future<String> add(String uid, Map<String, dynamic> data) async {
+    if (failAdds) throw const PantryException('Pantry is offline.');
+    return super.add(uid, data);
+  }
 
   @override
   Stream<List<PantryDocument>> watch(String uid) => failing.contains(uid)
@@ -99,13 +107,9 @@ class _ShoppingRepository extends Fake implements ShoppingRepository {
 
 Finder _row(String name) => find.widgetWithText(CheckboxListTile, name);
 
-Future<void> _chooseDateAndSave(WidgetTester tester) async {
-  await tester.tap(find.text('Choose date'));
-  await tester.pumpAndSettle();
-  await tester.tap(find.text('OK'));
-  await tester.pumpAndSettle();
-  await tester.tap(find.text('Save item'));
-  await tester.pumpAndSettle();
+DateTime _inDays(int days) {
+  final now = DateTime.now();
+  return DateTime(now.year, now.month, now.day + days);
 }
 
 void main() {
@@ -259,18 +263,29 @@ void main() {
     await tester.tap(_row('Milk'));
     await tester.pumpAndSettle();
 
-    expect(find.byType(AddFoodScreen), findsOneWidget);
-    expect(find.widgetWithText(TextFormField, 'Milk'), findsOneWidget);
-    expect(find.widgetWithText(TextFormField, '1.125'), findsOneWidget);
-    expect(find.text('Liters'), findsOneWidget);
-    expect(store.documentsFor('a'), isEmpty);
-    await _chooseDateAndSave(tester);
-
-    final saved = store.documentsFor('a').single.data;
-    expect(saved['name'], 'Milk');
-    expect(saved['quantity'], 1.125);
-    expect(saved['unit'], 'Liters');
+    // No redirect: the list stays on screen and the item is saved.
+    expect(find.byType(ShoppingPage), findsOneWidget);
+    expect(find.byType(EditFoodScreen), findsNothing);
     expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isTrue);
+    final saved = FoodItem.fromMap(
+      store.documentsFor('a').single.data,
+      id: 'milk',
+    );
+    expect(saved.name, 'Milk');
+    expect(saved.quantity, 1.125);
+    expect(saved.unit, 'Liters');
+    expect(saved.category, defaultPurchaseCategory);
+    expect(saved.storageLocation, defaultPurchaseStorageLocation);
+    expect(saved.expirationDate, _inDays(7));
+    expect(find.textContaining('Added Milk to your pantry'), findsOneWidget);
+
+    // Edit from the message corrects the guessed details.
+    await tester.tap(find.widgetWithText(SnackBarAction, 'Edit'));
+    await tester.pumpAndSettle();
+    expect(find.byType(EditFoodScreen), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
     await open(tester, 'Pantry');
     expect(find.byTooltip('Edit Milk'), findsOneWidget);
 
@@ -278,31 +293,69 @@ void main() {
     await open(tester, 'Shopping');
     await tester.tap(_row('Milk'));
     await tester.pumpAndSettle();
-    expect(find.byType(AddFoodScreen), findsNothing);
+    expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isFalse);
     expect(store.documentsFor('a'), hasLength(1));
   });
 
-  testWidgets('going back or failing to check off adds nothing', (
+  testWidgets('a repeat purchase reuses the earlier batch details', (
     tester,
   ) async {
+    await store.set(
+      'a',
+      'old-milk',
+      testFoodItem(
+        name: 'milk ',
+        category: 'Dairy',
+        location: 'Freezer',
+      ).copyWith(dateAdded: _inDays(-10), expirationDate: _inDays(-5)).toMap(),
+    );
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Shopping');
+    await tester.tap(_row('Milk'));
+    await tester.pumpAndSettle();
+
+    final added = store
+        .documentsFor('a')
+        .where((doc) => doc.id != 'old-milk')
+        .map((doc) => FoodItem.fromMap(doc.data, id: doc.id))
+        .single;
+    expect(added.category, 'Dairy');
+    expect(added.storageLocation, 'Freezer');
+    expect(added.expirationDate, _inDays(5));
+  });
+
+  testWidgets('a failed pantry save is reported and keeps the check', (
+    tester,
+  ) async {
+    store.failAdds = true;
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Shopping');
+    await tester.tap(_row('Milk'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isTrue);
+    expect(store.documentsFor('a'), isEmpty);
+    expect(
+      find.textContaining(
+        'Milk was checked off but could not be added to your pantry',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('failing to check off adds nothing', (tester) async {
     await mount(tester);
     await signIn(tester, 'a');
     await open(tester, 'Shopping');
     shopping.failWrites = true;
     await tester.tap(_row('Milk'));
     await tester.pumpAndSettle();
-    expect(find.byType(AddFoodScreen), findsNothing);
     expect(
       find.textContaining('Could not update the shopping item'),
       findsOneWidget,
     );
-
-    shopping.failWrites = false;
-    await tester.tap(_row('Milk'));
-    await tester.pumpAndSettle();
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isTrue);
+    expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isFalse);
     expect(store.documentsFor('a'), isEmpty);
   });
 
@@ -343,9 +396,9 @@ void main() {
     await open(tester, 'Shopping');
     await tester.tap(_row('Lemon'));
     await tester.pumpAndSettle();
-    expect(find.text('Pieces'), findsOneWidget);
-    await _chooseDateAndSave(tester);
+    expect(find.byType(ShoppingPage), findsOneWidget);
     expect(tester.widget<CheckboxListTile>(_row('Lemon')).value, isTrue);
+    expect(find.text('Added Lemon to your pantry.'), findsOneWidget);
     await open(tester, 'Pantry');
     expect(find.byTooltip('Mark Lemon as used'), findsOneWidget);
   });
