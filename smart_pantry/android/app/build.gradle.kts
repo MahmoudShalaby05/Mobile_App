@@ -9,10 +9,13 @@ plugins {
 
 android {
     namespace = "com.example.smart_pantry"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications (expiration reminders) requires 37+.
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        // Required by flutter_local_notifications (expiration reminders).
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -49,4 +52,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Required by flutter_local_notifications (expiration reminders).
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
