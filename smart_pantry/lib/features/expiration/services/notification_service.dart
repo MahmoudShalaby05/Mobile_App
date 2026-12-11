@@ -1,0 +1,430 @@
+import 'dart:async';
+import 'dart:developer' as developer;
+
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:timezone/timezone.dart' as tz;
+
+import '../../../models/food_item.dart';
+
+/// Fixed reminder schedule: days before the expiration date.
+const reminderDaysBefore = [3, 1, 0];
+
+/// Local hour (24 h clock) at which reminders are delivered.
+const reminderHour = 9;
+
+/// Upper bound on scheduled reminders. Android limits how many alarms one app
+/// may hold (500), so only the earliest reminders are kept. The rest are
+/// scheduled by later syncs as earlier ones are delivered.
+const maxScheduledReminders = 400;
+
+/// Marks notifications owned by this feature, so other notifications the app
+/// might schedule in future are never cancelled by expiration sync.
+const _payloadPrefix = 'smart_pantry.expiration.v1';
+
+/// Stable notification ID for one reminder of one pantry item.
+///
+/// Derived from the user ID, item ID and reminder offset with 32-bit FNV-1a,
+/// because [String.hashCode] can differ between app runs. The result is a
+/// positive 31-bit integer, as Android notification IDs are Java ints.
+int reminderNotificationId(String uid, String itemId, int daysBefore) {
+  var hash = 0x811c9dc5;
+  for (final unit in '$uid/$itemId/$daysBefore'.codeUnits) {
+    hash ^= unit;
+    hash = (hash * 0x01000193) & 0xffffffff;
+  }
+  return hash & 0x7fffffff;
+}
+
+/// One planned reminder notification.
+class ExpirationReminder {
+  const ExpirationReminder({
+    required this.id,
+    required this.uid,
+    required this.itemId,
+    required this.daysBefore,
+    required this.scheduledAt,
+    required this.title,
+    required this.body,
+  });
+
+  final int id;
+  final String uid;
+  final String itemId;
+
+  /// 3, 1 or 0 days before the expiration date.
+  final int daysBefore;
+
+  /// Local delivery time.
+  final DateTime scheduledAt;
+  final String title;
+  final String body;
+
+  /// Stored with the notification. Any change to the delivery time or text
+  /// produces a different payload, which triggers a reschedule.
+  String get payload => [
+    _payloadPrefix,
+    uid,
+    itemId,
+    '$daysBefore',
+    scheduledAt.toUtc().toIso8601String(),
+    title,
+    body,
+  ].join('|');
+}
+
+/// Reminders for [items] that are still in the future at [now].
+///
+/// Each item gets up to three reminders at [reminderHour] local time: three
+/// days before, one day before and on the expiration date. Times at or before
+/// [now] are skipped, so an item added the day before it expires only gets
+/// that day's reminders, and expired items get none. The result is ordered by
+/// delivery time and capped at [maxScheduledReminders].
+List<ExpirationReminder> planReminders({
+  required String uid,
+  required Iterable<FoodItem> items,
+  required DateTime now,
+}) {
+  final reminders = <ExpirationReminder>[];
+  final usedIds = <int>{};
+  for (final item in items) {
+    final expiration = item.expirationDate;
+    for (final daysBefore in reminderDaysBefore) {
+      // The local DateTime constructor normalizes day underflow and keeps the
+      // wall-clock hour across daylight-saving changes.
+      final at = DateTime(
+        expiration.year,
+        expiration.month,
+        expiration.day - daysBefore,
+        reminderHour,
+      );
+      if (!at.isAfter(now)) continue;
+      final id = reminderNotificationId(uid, item.id, daysBefore);
+      if (!usedIds.add(id)) {
+        developer.log(
+          'Skipped reminder for ${item.id}: notification ID collision.',
+          name: 'expiration',
+        );
+        continue;
+      }
+      reminders.add(
+        ExpirationReminder(
+          id: id,
+          uid: uid,
+          itemId: item.id,
+          daysBefore: daysBefore,
+          scheduledAt: at,
+          title: switch (daysBefore) {
+            0 => '${item.name} expires today',
+            1 => '${item.name} expires tomorrow',
+            _ => '${item.name} expires in $daysBefore days',
+          },
+          body:
+              'Expiration date ${formatFoodDate(expiration)}. '
+              'Use it first to avoid waste.',
+        ),
+      );
+    }
+  }
+  reminders.sort((a, b) {
+    final byTime = a.scheduledAt.compareTo(b.scheduledAt);
+    return byTime != 0 ? byTime : a.id.compareTo(b.id);
+  });
+  return reminders.length > maxScheduledReminders
+      ? reminders.sublist(0, maxScheduledReminders)
+      : reminders;
+}
+
+/// A reminder already registered with the operating system.
+class ScheduledReminder {
+  const ScheduledReminder({required this.id, required this.payload});
+
+  final int id;
+  final String payload;
+
+  /// User ID the reminder was scheduled for.
+  String get uid => payload.split('|')[1];
+}
+
+/// Platform notification operations used by [ExpirationReminderService].
+abstract class ReminderScheduler {
+  /// Whether the app may currently post notifications.
+  Future<bool> notificationsEnabled();
+
+  /// Shows the system permission prompt where supported. Returns whether
+  /// notifications are allowed afterwards.
+  Future<bool> requestPermission();
+
+  /// Opens the system notification settings for this app. Used once the
+  /// permission prompt can no longer be shown. Returns whether it opened.
+  Future<bool> openSettings();
+
+  /// Pending reminders created by this feature, and no other notifications.
+  Future<List<ScheduledReminder>> pendingReminders();
+
+  /// Schedules [reminder], replacing any pending notification with its ID.
+  Future<void> schedule(ExpirationReminder reminder);
+
+  Future<void> cancel(int id);
+}
+
+/// [ReminderScheduler] backed by `flutter_local_notifications` on Android.
+class LocalNotificationReminderScheduler implements ReminderScheduler {
+  LocalNotificationReminderScheduler([FlutterLocalNotificationsPlugin? plugin])
+    : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
+
+  final FlutterLocalNotificationsPlugin _plugin;
+  Future<void>? _initialized;
+
+  static const _details = NotificationDetails(
+    android: AndroidNotificationDetails(
+      'expiration_reminders',
+      'Expiration reminders',
+      channelDescription: 'Reminders before pantry items expire.',
+      importance: Importance.high,
+      priority: Priority.high,
+    ),
+  );
+
+  Future<void> _ready() {
+    return _initialized ??= _plugin
+        .initialize(
+          settings: const InitializationSettings(
+            android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+          ),
+        )
+        .then<void>((_) {}, onError: (Object error, StackTrace stackTrace) {
+          // Allow a later call to retry initialization.
+          _initialized = null;
+          Error.throwWithStackTrace(error, stackTrace);
+        });
+  }
+
+  AndroidFlutterLocalNotificationsPlugin? get _android => _plugin
+      .resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin
+      >();
+
+  @override
+  Future<bool> notificationsEnabled() async {
+    await _ready();
+    return await _android?.areNotificationsEnabled() ?? false;
+  }
+
+  @override
+  Future<bool> requestPermission() async {
+    await _ready();
+    return await _android?.requestNotificationsPermission() ?? false;
+  }
+
+  @override
+  Future<bool> openSettings() async {
+    await _ready();
+    return await _android?.openAppNotificationSettings() ?? false;
+  }
+
+  @override
+  Future<List<ScheduledReminder>> pendingReminders() async {
+    await _ready();
+    final pending = await _plugin.pendingNotificationRequests();
+    return [
+      for (final request in pending)
+        if (request.payload case final payload?
+            when payload.startsWith('$_payloadPrefix|'))
+          ScheduledReminder(id: request.id, payload: payload),
+    ];
+  }
+
+  @override
+  Future<void> schedule(ExpirationReminder reminder) async {
+    await _ready();
+    await _plugin.zonedSchedule(
+      id: reminder.id,
+      // An absolute instant: the local wall-clock time was resolved when the
+      // reminder was planned. A time zone change produces a new payload and
+      // a reschedule on the next sync.
+      scheduledDate: tz.TZDateTime.from(reminder.scheduledAt, tz.UTC),
+      notificationDetails: _details,
+      // Inexact delivery needs no exact-alarm permission and may arrive a few
+      // minutes late, which is fine for a daily reminder.
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+      title: reminder.title,
+      body: reminder.body,
+      payload: reminder.payload,
+    );
+  }
+
+  @override
+  Future<void> cancel(int id) async {
+    await _ready();
+    await _plugin.cancel(id: id);
+  }
+}
+
+/// Outcome of one reminder sync.
+enum ReminderSyncStatus {
+  /// Reminders match the pantry.
+  synced,
+
+  /// No signed-in user. All expiration reminders were cancelled.
+  signedOut,
+
+  /// Notifications are blocked. All expiration reminders were cancelled.
+  permissionDenied,
+
+  /// This platform has no notification support (guest mode on web/desktop).
+  unsupported,
+
+  /// The sync failed. See [ReminderSyncResult.error].
+  failed,
+}
+
+class ReminderSyncResult {
+  const ReminderSyncResult(
+    this.status, {
+    this.scheduled = 0,
+    this.cancelled = 0,
+    this.error,
+  });
+
+  final ReminderSyncStatus status;
+
+  /// Reminders that are pending after the sync.
+  final int scheduled;
+
+  /// Reminders cancelled by the sync.
+  final int cancelled;
+  final Object? error;
+}
+
+/// Keeps scheduled reminders equal to the reminders planned for the pantry.
+///
+/// Each sync compares the pending reminders with [planReminders]:
+/// - reminders for items no longer in the pantry (deleted or consumed) are
+///   cancelled;
+/// - reminders whose time or text changed (for example a new expiration date)
+///   are rescheduled under the same ID;
+/// - unchanged reminders are left alone, so nothing is ever duplicated;
+/// - reminders of any other user are cancelled, so one account's food names
+///   never appear after another account signs in.
+///
+/// Syncs run one at a time, in call order.
+class ExpirationReminderService {
+  ExpirationReminderService({
+    required this._scheduler,
+    this._clock = DateTime.now,
+  });
+
+  final ReminderScheduler _scheduler;
+  final DateTime Function() _clock;
+  Future<void> _queue = Future.value();
+  bool _permissionRequested = false;
+
+  /// Brings scheduled reminders in line with [items] for [uid].
+  ///
+  /// A null [uid] cancels every expiration reminder. The system permission
+  /// prompt is shown at most once per service unless [askPermission] is true,
+  /// as from an "Allow notifications" button.
+  Future<ReminderSyncResult> sync({
+    required String? uid,
+    required List<FoodItem> items,
+    bool askPermission = false,
+  }) {
+    final result = _queue.then(
+      (_) => _sync(uid: uid, items: items, askPermission: askPermission),
+    );
+    _queue = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  Future<ReminderSyncResult> _sync({
+    required String? uid,
+    required List<FoodItem> items,
+    required bool askPermission,
+  }) async {
+    try {
+      final pending = await _scheduler.pendingReminders();
+      if (uid == null) {
+        await _cancelAll(pending);
+        return ReminderSyncResult(
+          ReminderSyncStatus.signedOut,
+          cancelled: pending.length,
+        );
+      }
+
+      var allowed = await _scheduler.notificationsEnabled();
+      if (!allowed && (askPermission || !_permissionRequested)) {
+        _permissionRequested = true;
+        allowed = await _scheduler.requestPermission();
+      }
+      if (!allowed) {
+        await _cancelAll(pending);
+        return ReminderSyncResult(
+          ReminderSyncStatus.permissionDenied,
+          cancelled: pending.length,
+        );
+      }
+
+      final planned = planReminders(uid: uid, items: items, now: _clock());
+      final plannedPayloads = {for (final r in planned) r.id: r.payload};
+      final pendingPayloads = {for (final p in pending) p.id: p.payload};
+
+      var cancelled = 0;
+      for (final reminder in pending) {
+        if (plannedPayloads[reminder.id] != reminder.payload) {
+          await _scheduler.cancel(reminder.id);
+          cancelled++;
+        }
+      }
+      var scheduled = 0;
+      for (final reminder in planned) {
+        if (pendingPayloads[reminder.id] == reminder.payload) {
+          scheduled++;
+          continue;
+        }
+        try {
+          await _scheduler.schedule(reminder);
+          scheduled++;
+        } on ArgumentError catch (error) {
+          // The delivery time passed while this sync was running.
+          developer.log(
+            'Skipped reminder ${reminder.id}: ${error.message}',
+            name: 'expiration',
+          );
+        }
+      }
+      return ReminderSyncResult(
+        ReminderSyncStatus.synced,
+        scheduled: scheduled,
+        cancelled: cancelled,
+      );
+    } catch (error, stackTrace) {
+      developer.log(
+        'Expiration reminder sync failed.',
+        name: 'expiration',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      return ReminderSyncResult(ReminderSyncStatus.failed, error: error);
+    }
+  }
+
+  /// Opens the system notification settings for this app.
+  Future<bool> openNotificationSettings() async {
+    try {
+      return await _scheduler.openSettings();
+    } catch (error) {
+      developer.log(
+        'Could not open notification settings.',
+        name: 'expiration',
+        error: error,
+      );
+      return false;
+    }
+  }
+
+  Future<void> _cancelAll(List<ScheduledReminder> pending) async {
+    for (final reminder in pending) {
+      await _scheduler.cancel(reminder.id);
+    }
+  }
+}
