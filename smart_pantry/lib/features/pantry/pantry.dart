@@ -32,6 +32,7 @@ export '../../models/food_item.dart';
 export 'pantry_dev_app.dart';
 export 'pantry_options.dart';
 export 'pantry_query.dart';
+export 'purchase_to_pantry.dart';
 export 'providers/pantry_provider.dart';
 export 'screens/add_food_screen.dart';
 export 'screens/edit_food_screen.dart';
