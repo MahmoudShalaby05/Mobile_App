@@ -67,7 +67,7 @@ for (final item in pantry.value ?? const <FoodItem>[]) {
 - Guests (web and desktop) keep the in-memory demo `PantryPage`.
 - The shell converts form units (Grams, Milliliters, Liters, Pieces) to the short units used by recipes before matching.
 - Signed-in users use the saved shopping list (`ShoppingFirestorePage`). The Home count and "Add missing to shopping list" use it too. Guests keep the demo list.
-- Checking a shopping item opens `AddFoodScreen` with its name, quantity, and unit filled in. The user confirms the category, storage, and expiration date, and the item is added when they save. Going back leaves it checked without adding it. Unchecking never removes pantry items.
+- Checking a shopping item adds it to the pantry immediately, with no extra screen. `pantryItemForPurchase` (in `purchase_to_pantry.dart`) fills in what a shopping item lacks: if the pantry already has the same food, it copies the latest batch's category, storage, and shelf life; otherwise it uses Other, Refrigerator, and 7 days. A message confirms the add and offers **Edit** to correct those details. Each check adds a new batch. Unchecking never removes pantry items. If the pantry save fails, the item stays checked and the message says it was not added.
 
 ## Guest mode and error behavior
 

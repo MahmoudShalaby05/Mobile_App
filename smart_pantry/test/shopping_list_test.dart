@@ -241,9 +241,6 @@ void main() {
       await tester.tap(shoppingRow('Lemon'));
       await tester.pumpAndSettle();
 
-      // Checking an item offers to add it to the pantry. Skip that here.
-      await tester.pageBack();
-      await tester.pumpAndSettle();
 
       expect(
         tester.widget<CheckboxListTile>(shoppingRow('Lemon')).value,
