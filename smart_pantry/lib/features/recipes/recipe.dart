@@ -6,17 +6,34 @@ class Ingredient {
   final String unit;
 }
 
+enum RecipeCategory {
+  breakfast('Breakfast'),
+  mains('Mains'),
+  soups('Soups'),
+  sides('Sides');
+
+  const RecipeCategory(this.label);
+  final String label;
+}
+
 class Recipe {
   const Recipe(
     this.title,
     this.minutes,
     this.ingredients,
     this.instructions, {
+    this.id = '',
+    this.servings = 2,
+    this.category = RecipeCategory.mains,
     this.imageAsset,
   });
 
+  /// Stable ID for catalog recipes referenced by the meal planner.
+  final String id;
   final String title;
   final int minutes;
+  final int servings;
+  final RecipeCategory category;
   final List<Ingredient> ingredients;
   final List<String> instructions;
   final String? imageAsset;
