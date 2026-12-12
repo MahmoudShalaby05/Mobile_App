@@ -5,6 +5,8 @@ import '../../models/food_item.dart';
 import '../../providers/firebase_providers.dart';
 import '../pantry/providers/pantry_provider.dart';
 import 'meal_plan_repository.dart';
+import 'pantry_assistant_page.dart';
+import 'recipe.dart';
 import 'recipe_matcher.dart';
 import 'recipe_providers.dart';
 import 'recipes_page.dart';
@@ -38,6 +40,7 @@ class RecipesFeature extends ConsumerWidget {
     if (guestPantry != null) {
       return _browser(
         context,
+        ref,
         matchRecipes(ref.watch(recipeCatalogProvider), guestPantry),
         _guestPlanner!,
         _guestAddMissing,
@@ -79,6 +82,7 @@ class RecipesFeature extends ConsumerWidget {
                     );
                     return _browser(
                       context,
+                      ref,
                       matches,
                       ref.watch(mealPlanRepositoryProvider(uid)),
                       (ingredients) =>
@@ -93,6 +97,7 @@ class RecipesFeature extends ConsumerWidget {
 
   Widget _browser(
     BuildContext context,
+    WidgetRef ref,
     List<RecipeMatch> matches,
     MealPlanRepository repository,
     AddRecipeIngredients? addMissing, {
@@ -102,24 +107,63 @@ class RecipesFeature extends ConsumerWidget {
         ? child
         : _RecipeSessionGuard(uid: sessionUid, child: child);
 
+    Future<void> openRecipe(RecipeMatch match) async {
+      var shoppingUpdated = false;
+      await showRecipe(
+        context,
+        match,
+        addMissing == null
+            ? null
+            : (ingredients) async {
+                await addMissing(ingredients);
+                shoppingUpdated = true;
+              },
+        guard: guard,
+      );
+      if (context.mounted && shoppingUpdated) onShoppingUpdated?.call();
+    }
+
+    Future<void> openAssistant() async {
+      final recipe = await Navigator.of(context).push<Recipe>(
+        MaterialPageRoute(
+          builder: (_) => guard(
+            Consumer(
+              builder: (context, assistantRef, _) => PantryAssistantPage(
+                pantry: sessionUid == null
+                    ? AsyncData(_guestPantry!)
+                    : assistantRef.watch(pantryItemsProvider),
+                catalog: assistantRef.watch(recipeCatalogProvider),
+                onRetry: sessionUid == null
+                    ? null
+                    : () => assistantRef.invalidate(pantryItemsProvider),
+              ),
+            ),
+          ),
+        ),
+      );
+      if (!context.mounted || recipe == null) return;
+      final pantry = sessionUid == null
+          ? AsyncData(_guestPantry!)
+          : ref.read(pantryItemsProvider);
+      final currentUser = sessionUid == null
+          ? null
+          : ref.read(authStateProvider);
+      if (sessionUid != null &&
+          (currentUser!.isLoading ||
+              currentUser.asData?.value?.uid != sessionUid)) {
+        return;
+      }
+      final items = pantry.asData?.value;
+      if (!pantry.isLoading && items != null) {
+        await openRecipe(matchRecipes([recipe], items).single);
+      }
+    }
+
     return RecipesPage(
       key: ValueKey(sessionUid),
       matches: matches,
-      onOpen: (match) async {
-        var shoppingUpdated = false;
-        await showRecipe(
-          context,
-          match,
-          addMissing == null
-              ? null
-              : (ingredients) async {
-                  await addMissing(ingredients);
-                  shoppingUpdated = true;
-                },
-          guard: guard,
-        );
-        if (context.mounted && shoppingUpdated) onShoppingUpdated?.call();
-      },
+      onOpen: openRecipe,
+      onAssistant: openAssistant,
       onPlanner: () => Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => guard(
