@@ -2,6 +2,12 @@
 
 The module browses 24 curated recipes and keeps the recipe catalog in typed Dart records. The existing build can keep using its three featured recipes with the existing `RecipesPage`, `showRecipe` and `matchRecipes` calls. The full catalog and planner are exposed via `RecipesFeature` for Member 1 to integrate.
 
+## Pantry Assistant
+
+Open **Ask Pantry Assistant** in the full Recipes feature. Try “What expires first?”, “What can I make with spinach in 15 minutes?”, or “What am I missing?” after a recommendation. The assistant recognizes pantry and recipe questions and answers from the active pantry and bundled catalog on the device. Signed-in replies use the existing live pantry provider, and guests use the demo inventory. Chat history lasts for the open chat session. **View recipe** opens the existing details and shopping handoff.
+
+Embedding `RecipesFeature` or `RecipesFeature.guest` enables the assistant automatically. The lower-level `RecipesPage` also accepts an optional `onAssistant: VoidCallback?` for hosts that provide their own route. No new service, dependency, or Firebase collection is required.
+
 ## Integration for Member 1
 
 Import `package:smart_pantry/features/recipes/recipes.dart`. Embed the feature inside the shell's Recipes scroll view.

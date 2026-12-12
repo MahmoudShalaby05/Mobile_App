@@ -38,3 +38,9 @@ class Recipe {
   final List<String> instructions;
   final String? imageAsset;
 }
+
+String recipeQuantityLabel(double quantity) {
+  final fixed = quantity.toStringAsFixed(3);
+  if (quantity > 0 && fixed == '0.000') return quantity.toStringAsPrecision(2);
+  return fixed.replaceFirst(RegExp(r'\.?0+$'), '');
+}

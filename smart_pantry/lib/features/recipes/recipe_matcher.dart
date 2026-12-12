@@ -51,15 +51,9 @@ List<RecipeMatch> matchRecipes(
   int expiryWindowDays = 3,
 }) {
   final now = today ?? DateTime.now();
-  final calendarDay = DateTime.utc(now.year, now.month, now.day);
   final batches = <String, List<(FoodItem, int)>>{};
   for (final item in pantry) {
-    final expiry = item.expirationDate;
-    final days = DateTime.utc(
-      expiry.year,
-      expiry.month,
-      expiry.day,
-    ).difference(calendarDay).inDays;
+    final days = pantryExpiryDays(item.expirationDate, now);
     if (days < 0 || !item.quantity.isFinite || item.quantity <= 0) continue;
     (batches[recipeIngredientKey(item.name)] ??= []).add((item, days));
   }
@@ -87,6 +81,12 @@ List<RecipeMatch> matchRecipes(
       });
   return List.unmodifiable(matches);
 }
+
+int pantryExpiryDays(DateTime expiry, DateTime today) => DateTime.utc(
+  expiry.year,
+  expiry.month,
+  expiry.day,
+).difference(DateTime.utc(today.year, today.month, today.day)).inDays;
 
 RecipeMatch _matchRecipe(
   Recipe recipe,

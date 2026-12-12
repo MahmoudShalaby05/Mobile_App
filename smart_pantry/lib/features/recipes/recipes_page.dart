@@ -16,12 +16,14 @@ class RecipesPage extends StatefulWidget {
     required this.matches,
     required this.onOpen,
     this.onPlanner,
+    this.onAssistant,
     super.key,
   });
 
   final List<RecipeMatch> matches;
   final ValueChanged<RecipeMatch> onOpen;
   final VoidCallback? onPlanner;
+  final VoidCallback? onAssistant;
 
   @override
   State<RecipesPage> createState() => _RecipesPageState();
@@ -55,6 +57,14 @@ class _RecipesPageState extends State<RecipesPage> {
           'Explore recipes',
           'Find something to cook with what you have.',
         ),
+        if (widget.onAssistant != null) ...[
+          FilledButton.icon(
+            onPressed: widget.onAssistant,
+            icon: const Icon(Icons.chat_bubble_outline),
+            label: const Text('Ask Pantry Assistant'),
+          ),
+          const SizedBox(height: 8),
+        ],
         if (widget.onPlanner != null) ...[
           FilledButton.tonalIcon(
             onPressed: widget.onPlanner,
@@ -254,10 +264,4 @@ class _IngredientRow extends StatelessWidget {
       '${recipeQuantityLabel(ingredient.quantity)} ${ingredient.unit}',
     ),
   );
-}
-
-String recipeQuantityLabel(double quantity) {
-  final fixed = quantity.toStringAsFixed(3);
-  if (quantity > 0 && fixed == '0.000') return quantity.toStringAsPrecision(2);
-  return fixed.replaceFirst(RegExp(r'\.?0+$'), '');
 }
