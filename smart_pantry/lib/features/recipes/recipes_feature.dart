@@ -42,7 +42,7 @@ class RecipesFeature extends ConsumerWidget {
         context,
         ref,
         matchRecipes(ref.watch(recipeCatalogProvider), guestPantry),
-        _guestPlanner!,
+        () => _guestPlanner!,
         _guestAddMissing,
       );
     }
@@ -84,7 +84,7 @@ class RecipesFeature extends ConsumerWidget {
                       context,
                       ref,
                       matches,
-                      ref.watch(mealPlanRepositoryProvider(uid)),
+                      () => ref.read(mealPlanRepositoryProvider(uid)),
                       (ingredients) =>
                           addRecipeShortfalls(container, uid, ingredients),
                       sessionUid: uid,
@@ -99,7 +99,7 @@ class RecipesFeature extends ConsumerWidget {
     BuildContext context,
     WidgetRef ref,
     List<RecipeMatch> matches,
-    MealPlanRepository repository,
+    MealPlanRepository Function() mealPlanner,
     AddRecipeIngredients? addMissing, {
     String? sessionUid,
   }) {
@@ -107,21 +107,13 @@ class RecipesFeature extends ConsumerWidget {
         ? child
         : _RecipeSessionGuard(uid: sessionUid, child: child);
 
-    Future<void> openRecipe(RecipeMatch match) async {
-      var shoppingUpdated = false;
-      await showRecipe(
-        context,
-        match,
-        addMissing == null
-            ? null
-            : (ingredients) async {
-                await addMissing(ingredients);
-                shoppingUpdated = true;
-              },
-        guard: guard,
-      );
-      if (context.mounted && shoppingUpdated) onShoppingUpdated?.call();
-    }
+    Future<void> openRecipe(RecipeMatch match) => showRecipe(
+      context,
+      match,
+      addMissing,
+      guard: guard,
+      onShoppingUpdated: onShoppingUpdated,
+    );
 
     Future<void> openAssistant() async {
       final recipe = await Navigator.of(context).push<Recipe>(
@@ -164,17 +156,20 @@ class RecipesFeature extends ConsumerWidget {
       matches: matches,
       onOpen: openRecipe,
       onAssistant: openAssistant,
-      onPlanner: () => Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (_) => guard(
-            WeeklyMealPlannerPage(
-              repository: repository,
-              matches: matches,
-              guard: guard,
+      onPlanner: () {
+        final repository = mealPlanner();
+        Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => guard(
+              WeeklyMealPlannerPage(
+                repository: repository,
+                matches: matches,
+                guard: guard,
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

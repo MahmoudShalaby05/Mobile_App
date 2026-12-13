@@ -1,3 +1,5 @@
+import '../../models/shopping_item.dart';
+
 class Ingredient {
   const Ingredient(this.name, this.quantity, this.unit);
 
@@ -43,4 +45,11 @@ String recipeQuantityLabel(double quantity) {
   final fixed = quantity.toStringAsFixed(3);
   if (quantity > 0 && fixed == '0.000') return quantity.toStringAsPrecision(2);
   return fixed.replaceFirst(RegExp(r'\.?0+$'), '');
+}
+
+String recipeAmountLabel(double quantity, String unit) {
+  final displayUnit = quantity == 1 && normalizeShoppingUnit(unit) == 'pieces'
+      ? 'piece'
+      : unit;
+  return '${recipeQuantityLabel(quantity)} $displayUnit';
 }

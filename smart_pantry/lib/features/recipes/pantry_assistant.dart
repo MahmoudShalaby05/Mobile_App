@@ -115,7 +115,7 @@ PantryAssistantReply answerPantryQuestion(
       [
         heading,
         for (final entry in results.take(4))
-          '• ${entry.item.name} · ${_amount(entry.item.quantity, entry.item.unit)} · ${_expiryLabel(entry.days)}',
+          '• ${entry.item.name} · ${recipeAmountLabel(entry.item.quantity, entry.item.unit)} · ${_expiryLabel(entry.days)}',
         if (results.length > 4)
           'And ${results.length - 4} more matching batches.',
       ].join('\n'),
@@ -206,7 +206,7 @@ PantryAssistantReply _describeRecipe(RecipeMatch match) {
     [
       heading,
       for (final ingredient in match.shortfalls)
-        '• ${ingredient.name} · ${_amount(ingredient.quantity, ingredient.unit)}',
+        '• ${ingredient.name} · ${recipeAmountLabel(ingredient.quantity, ingredient.unit)}',
       '${recipe.minutes} min · ${recipe.servings} ${recipe.servings == 1 ? 'serving' : 'servings'}.',
       if (match.expiringIngredients > 0)
         'Uses ${match.expiringIngredients} ${match.expiringIngredients == 1 ? 'ingredient' : 'ingredients'} expiring soon.',
@@ -241,13 +241,6 @@ String _words(String value) => normalizeName(
 
 bool _contains(String prompt, String phrase) =>
     ' $prompt '.contains(' $phrase ');
-
-String _amount(double quantity, String unit) {
-  final label = quantity == 1 && unit.toLowerCase() == 'pieces'
-      ? 'piece'
-      : unit;
-  return '${recipeQuantityLabel(quantity)} $label';
-}
 
 String _expiryLabel(int days) => switch (days) {
   < 0 => 'expired',

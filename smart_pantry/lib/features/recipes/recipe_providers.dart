@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers/firebase_providers.dart';
@@ -69,6 +71,13 @@ Future<void> addRecipeShortfalls(
   final mutation = container.listen(
     shoppingMutationControllerProvider(active),
     (_, _) {},
+    onError: (error, stackTrace) {
+      // An account switch also invalidates this keep-alive listener. The
+      // in-flight mutation reports the session failure to its original caller.
+      if (error is! ShoppingSessionInactiveException) {
+        Zone.current.handleUncaughtError(error, stackTrace);
+      }
+    },
   );
   try {
     await mutation.read().addMissingIngredients(ingredients: shortfalls);
