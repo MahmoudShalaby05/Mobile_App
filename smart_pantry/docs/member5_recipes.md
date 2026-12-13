@@ -24,10 +24,10 @@ Try **Ask Pantry Assistant** with “What expires first?” or “What can I mak
 
 ## Branch and shared changes
 
-- **Integration branch** `integration/member5-recipes`
+- **Working and review branch** `mahmoudsnew_branch`
 - **Fetched main baseline** `a73ee46eff875ef4fdf0653fae821b66f67785be`
 - **Reviewed Member 5 commits** `a0dbe01` (Recipes and Planner) and `9b27380` (Pantry Assistant)
-- **Shell coordination** The user confirmed Member 1’s approval for the minimal `lib/app.dart` wiring on the integration branch. The dashboard retains its three starter recommendations and its existing statistics.
+- **Shell coordination** The user confirmed Member 1’s approval for the minimal `lib/app.dart` wiring. The dashboard retains its three starter recommendations and its existing statistics.
 - **Scope** `lib/app.dart` mounts the feature, owns and disposes one guest meal-plan store, and routes successful handoffs to the existing Shopping tab. Its dashboard recipe details use the same result handling. UID-keyed navigation, auth forms, the theme, and Firebase initialization keep their baseline behavior.
 - **Other owners** Recipes reads Member 2’s `pantryItemsProvider` and shared food fields. It uses the existing three-day expiration window and leaves Member 3’s screens and calculations in place. Member 4’s existing Shopping provider, controller, repository, fields, count, and purchase callback remain the source of Shopping behavior. The only shared production file changed is `lib/app.dart`.
 
