@@ -191,7 +191,7 @@ void main() {
       await tester.tap(add);
       await tester.pumpAndSettle();
       expect(
-        find.text('Could not add all ingredients. Please try again.'),
+        find.textContaining('Could not add the ingredients'),
         findsOneWidget,
       );
       await tester.ensureVisible(add);

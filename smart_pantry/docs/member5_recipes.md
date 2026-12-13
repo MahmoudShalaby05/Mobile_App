@@ -1,85 +1,100 @@
-# Member 5 · Recipes and meal planning
+# Member 5 · Recipes integration and handover
 
-The module browses 24 curated recipes and keeps the recipe catalog in typed Dart records. The existing build can keep using its three featured recipes with the existing `RecipesPage`, `showRecipe` and `matchRecipes` calls. The full catalog and planner are exposed via `RecipesFeature` for Member 1 to integrate.
+The normal Smart Pantry **Recipes** tab includes the 24-recipe catalog, title and ingredient search, category and pantry filters, recipe details, the weekly planner, and Pantry Assistant. Users launch the app from `lib/main.dart`. The standalone Recipes preview was retired.
 
-## Pantry Assistant
+## Run the normal Android app against local Firebase
 
-Open **Ask Pantry Assistant** in the full Recipes feature. Try “What expires first?”, “What can I make with spinach in 15 minutes?”, or “What am I missing?” after a recommendation. The assistant recognizes pantry and recipe questions and answers from the active pantry and bundled catalog on the device. Signed-in replies use the existing live pantry provider, and guests use the demo inventory. Chat history lasts for the open chat session. **View recipe** opens the existing details and shopping handoff.
-
-Embedding `RecipesFeature` or `RecipesFeature.guest` enables the assistant automatically. The lower-level `RecipesPage` also accepts an optional `onAssistant: VoidCallback?` for hosts that provide their own route. No new service, dependency, or Firebase collection is required.
-
-## Integration for Member 1
-
-Import `package:smart_pantry/features/recipes/recipes.dart`. Embed the feature inside the shell's Recipes scroll view.
-
-```dart
-// Signed-in Recipes tab
-RecipesFeature(onShoppingUpdated: () => openShoppingTab());
-
-// Guest Recipes tab. Create one MemoryMealPlanRepository per guest session,
-// reuse it when switching tabs, and dispose it when the session ends.
-RecipesFeature.guest(
-  pantry: guestPantry,
-  mealPlanner: guestMealPlanner,
-  addMissing: addMissingToGuestList,
-  onShoppingUpdated: () => openShoppingTab(),
-);
-```
-
-The guest shopping callback receives a `List<Ingredient>` and may return `void` or `Future<void>`. It should update the guest cart and throw on failure. Navigation can be deferred to `onShoppingUpdated`. Signed-in writes already use Member 4's shopping controller. The detail screen waits for the write, disables repeated taps while it is pending, and keeps the shortfalls visible on failure. Member 4's existing merge keeps the higher outstanding quantity for the same normalized name and unit.
-
-For the dashboard, use the first few results from `recipeMatchesProvider` or `matchRecipes(recipeCatalog, guestPantry)`. The original `starterRecipes` constant remains available for the current dashboard preview.
-
-### Providers and public types
-
-| API | Value or behavior |
-| --- | --- |
-| `recipeCatalogProvider` | `List<Recipe>` with stable IDs, categories, serving counts, times, ingredients and steps |
-| `recipeMatchesProvider` | `AsyncValue<List<RecipeMatch>>` from the active user's pantry, or an empty list when signed out |
-| `mealPlanRepositoryProvider(uid)` | `MealPlanRepository` for the requested UID, with writes and queries restricted to the active user |
-| `mealPlanWeekProvider((repository: repository, monday: monday))` | `AsyncValue<List<PlannedMeal>>` for the given week |
-| `WeeklyMealPlannerPage(repository:, matches:)` | Standalone seven-day planner with a recipe picker, replacement and removal |
-| `RecipesPage(matches:, onOpen:, onPlanner:)` | Browse-only building block with optional planner action |
-| `showRecipe(context, match, addMissing)` | Pushes recipe details and returns `Future<void>` |
-| `addRecipeShortfalls(container, uid, ingredients)` | Saves through the existing Shopping session controller and returns `Future<void>` |
-
-The matcher aggregates batches by explicit aliases and compatible units. It uses the oldest compatible food first, ignores expired food, and ranks cookable meals first, then dishes that use more expiring ingredients, the earliest expiry, and ingredient coverage. The default window includes today through three days from today. A plan chooses one recipe per calendar day. Planning leaves pantry stock and the shopping list as-is until the user takes a separate action.
-
-Signed-in plans live at `users/{uid}/mealPlans/{YYYY-MM-DD}`. Each document has a `date` string equal to its ID and a `recipeId` string. There are no child collections or other user-specific recipe documents. An entry whose recipe ID was removed from the catalog can still be replaced or removed. Guest plans are in memory for the guest session.
-
-Dependencies are Member 2's `pantryItemsProvider` and `FoodItem`, Member 4's `shoppingSessionProvider` and `shoppingMutationControllerProvider`, and Member 1's auth and Firestore providers. The existing Firestore rules authorize the meal plans path. This module adds no packages.
-
-## Android preview
-
-From the Flutter project directory, start the Pixel emulator in Android Studio's Device Manager, then run:
-
-```powershell
-flutter run -d emulator-5554 -t tool/recipes_preview.dart
-```
-
-The preview starts in guest mode with demo food. Try the rice bowl to send its chickpeas and lemon to Shopping. In the weekly planner, pick a recipe, switch weeks, return, then replace or remove the meal.
-
-To verify the signed-in path, start the local Firebase emulators in a separate PowerShell window:
+Start a Pixel emulator and run the Firebase emulators in one PowerShell window from the Flutter project directory.
 
 ```powershell
 firebase.cmd emulators:start --only auth,firestore --project demo-smart-pantry --config firebase.emulators.json
 ```
 
-Then launch the Android preview using the local emulator flag:
+In a second PowerShell window, launch the normal app.
 
 ```powershell
-flutter run -d emulator-5554 -t tool/recipes_preview.dart --dart-define=RECIPES_FIREBASE_EMULATORS=true
+flutter run -d emulator-5554 --dart-define=USE_FIREBASE_EMULATORS=true
 ```
 
-Tap the account icon to create a disposable account and populate the demo pantry. That build connects only to local Auth and Firestore through the Android host address. Sign out and create a second account to check that the first account's plans are absent. The preview is a separate entry point for team testing.
+Sign in with a local emulator account. Open **Recipes**, choose a dish, and select **Add missing to shopping list**. A confirmed write opens **Shopping**. A failed write leaves the recipe open with its missing quantities and a retry option.
 
-## Regression checks
+The baseline purchase workflow saves a checked-off ingredient directly to Pantry and offers **Edit** in the confirmation message. The prefilled screen is **Edit Food** and opens after the save. Return to Recipes or ask Pantry Assistant about the ingredient to see the live change.
+
+Try **Ask Pantry Assistant** with “What expires first?” or “What can I make with spinach in 15 minutes?” Replies come from the active pantry and the bundled catalog. Chat history lasts for the open chat route. The weekly planner supports one recipe per calendar day, with replacement and removal. Guest sessions keep their own in-memory plan. Signed-in accounts use Firestore.
+
+## Branch and shared changes
+
+- **Integration branch** `integration/member5-recipes`
+- **Fetched main baseline** `a73ee46eff875ef4fdf0653fae821b66f67785be`
+- **Reviewed Member 5 commits** `a0dbe01` (Recipes and Planner) and `9b27380` (Pantry Assistant)
+- **Shell coordination** The user confirmed Member 1’s approval for the minimal `lib/app.dart` wiring on the integration branch. The dashboard retains its three starter recommendations and its existing statistics.
+- **Scope** `lib/app.dart` mounts the feature, owns and disposes one guest meal-plan store, and routes successful handoffs to the existing Shopping tab. Its dashboard recipe details use the same result handling. UID-keyed navigation, auth forms, the theme, and Firebase initialization keep their baseline behavior.
+- **Other owners** Recipes reads Member 2’s `pantryItemsProvider` and shared food fields. It uses the existing three-day expiration window and leaves Member 3’s screens and calculations in place. Member 4’s existing Shopping provider, controller, repository, fields, count, and purchase callback remain the source of Shopping behavior. The only shared production file changed is `lib/app.dart`.
+
+## Interfaces and data
+
+| API | Value or behavior |
+| --- | --- |
+| `RecipesFeature({onShoppingUpdated})` | Signed-in Recipes tab that reads the active Pantry and writes shortfalls through the existing Shopping controller |
+| `RecipesFeature.guest({pantry, mealPlanner, addMissing, onShoppingUpdated})` | Guest Recipes tab. The handoff callback receives a `List<Ingredient>` and may return `void` or `Future<void>`. |
+| `recipeCatalogProvider` | `List<Recipe>` with stable IDs, categories, serving counts, times, ingredients, and steps |
+| `recipeMatchesProvider` | `AsyncValue<List<RecipeMatch>>` from the active user's pantry, or an empty list when signed out |
+| `mealPlanRepositoryProvider(uid)` | `MealPlanRepository` scoped to the requested active UID |
+| `mealPlanWeekProvider((repository: repository, monday: monday))` | `AsyncValue<List<PlannedMeal>>` for the week |
+| `showRecipe(context, match, addMissing, onShoppingUpdated: ...)` | Opens details. Calls the navigation callback after a successful write and route dismissal. |
+| `addRecipeShortfalls(container, uid, ingredients)` | Runs the existing `shoppingSessionProvider` and `shoppingMutationControllerProvider` flow through `ShoppingRepository.addMissingIngredients()` and propagates failure |
+
+The feature reads `users/{uid}/pantryItems` and hands Shopping data to `users/{uid}/shoppingItems/{itemId}` through the shared repositories. Signed-in plans use `users/{uid}/mealPlans/{YYYY-MM-DD}` with the same `date` and `recipeId` strings. Matching aggregates compatible stock, uses older stock first, and ignores expired ingredients. Ingredient labels display **1 piece**, while stored units continue using the agreed values. The module requires no new packages.
+
+## Review findings
+
+| ID | Resolution |
+| --- | --- |
+| M5-01 | Full Recipes feature is reachable through the regular bottom tab. |
+| M5-02 | Existing purchase-to-Pantry callback is preserved. The baseline saves immediately and exposes an Edit action. |
+| M5-03 | The normal app supplies existing-account login, registration, logout, and UID-keyed navigation. The duplicate preview entry point was removed. |
+| M5-04 | Recipe details and assistant replies use a shared singular display label for one piece. |
+| M5-05 | Handoffs from Recipes and the dashboard keep details open on failure, support retry, and switch tabs on confirmed success. A stale session cannot navigate a new account. |
+| M5-06 | This guide documents the current architecture, emulator commands, and verification. |
+
+## Changed files
+
+Relative to the reviewed commit `9b27380`:
+
+- `lib/app.dart` mounts Recipes, retains the guest planner for the lifetime of the shell, and opens Shopping after a successful handoff.
+- `lib/features/recipes/recipes_feature.dart`, `recipes_page.dart`, and `recipe_providers.dart` connect successful route results, retryable errors, and the existing Shopping session guard.
+- `lib/features/recipes/recipe.dart` and `pantry_assistant.dart` share a quantity formatter for recipe and chat labels.
+- `test/pantry_shell_test.dart` and `test/recipes_feature_test.dart` verify integration and update the failure assertion to require the detail screen to stay open.
+- `docs/member5_recipes.md` records the handoff. `tool/recipes_preview.dart` was removed because the normal app now supplies the full feature.
+- `docs/member5_evidence/` contains the six screenshots linked below.
+
+Relative to `origin/main`, the branch also adds this guide, `meal_plan_repository.dart`, `pantry_assistant.dart`, `pantry_assistant_page.dart`, `recipe_providers.dart`, `recipes.dart`, `recipes_feature.dart`, and `weekly_meal_planner_page.dart` under `lib/features/recipes/`, plus `test/pantry_assistant_test.dart` and `test/recipes_feature_test.dart`. The modified baseline files are `lib/app.dart`, `test/pantry_shell_test.dart`, and `recipe.dart`, `recipe_catalog.dart`, `recipe_matcher.dart`, `recipe_presentation.dart`, and `recipes_page.dart` in the Recipes folder. The baseline has no deleted files.
+
+## Reproduce regression checks
 
 ```powershell
-flutter analyze
-flutter test
+flutter analyze --no-pub
+flutter test --no-pub
+node test/firestore_emulator_test.mjs
 ```
 
-The recipe suite checks catalog integrity, aliases and unit conversion, expiry ordering, repeated ingredients, week boundaries, meal mutations and failed shopping writes. Existing pantry and shopping integration tests still exercise the current production shell. This work is on `mahmoudsnew_branch` for review before merging.
+**Final automated results:** Static analysis reported no issues. All **295 Flutter tests passed**. The local Firebase rules suite passed the Auth registration and login checks and **77 Firestore rules assertions**. Focused widget tests cover failed handoffs and retries from both entry points, a deferred write during account switching, planner restoration, and separation of guest plans.
 
-The full Flutter suite passed all 286 tests. The existing Auth and Firestore emulator suite also passed registration and sign-in checks and 77 Firestore rules assertions, including UID isolation on meal plans.
+## Android and Firestore evidence
+
+Executed on Pixel 7 with the normal Android entry point and two disposable users in the local Firebase emulators.
+
+| Review checks | Executed result |
+| --- | --- |
+| INT-01–03, INT-25 | Built and launched `lib/main.dart`, signed in through the existing login screen, used the normal bottom navigation, and saw the dashboard move from two pending purchases to zero. |
+| INT-04–05, INT-10 | Saved purchased items to Pantry, edited Chickpeas from 200 g to 220 g, and verified Use First listed expired Milk and upcoming Tomato and Spinach. The scramble still needed 50 ml Milk despite an expired carton in Pantry. The suite also runs add, edit, and delete tests for Pantry. |
+| INT-06 | Added a temporary Shopping item, edited it from 1 to 2 kg, then deleted it through the existing Shopping controls. |
+| INT-07–09, INT-15–17 | Opened the full 24-recipe tab and searched by title. The Soups filter returned four recipes and Uses expiring food narrowed that to Tomato and rice soup. The rice bowl passed Ready to cook after its missing items were saved. Pantry Assistant included the saved 220 g of Chickpeas in its answer. |
+| INT-11–14 | Repeated the rice bowl handoff. Firestore kept both existing Shopping document IDs, raised Chickpeas from 100 to 200 g, and kept the existing 2 lemons. Checking off the two ingredients saved them to Pantry through the shell callback. The existing Edit screen opened prefilled for Chickpeas. |
+| INT-18–21 | Added an omelette, replaced it with the rice bowl, removed it, then saved the rice bowl again. The plan was visible after restart. Account B showed its own Banana and Oats and an empty planner. Signing back into A restored the rice bowl. Local Firestore stored one dated meal document for A and denied six cross-account collection queries. |
+| INT-22, INT-24 | Automated through the normal shell with controlled account transitions. A guest meal survived tab changes and was absent in the signed-in planner. A pending account A handoff could neither write nor navigate after switching to B. |
+| INT-23 | Disconnected the Android emulator while recipe details were open. The Shopping write failed and left the missing ingredients and retry action visible. Restored connectivity and retried successfully. Both dashboard and Recipes failure paths also passed widget tests. |
+
+The Firestore rules, deployed configuration, Shopping repository, purchase callback, and profile routes were inspected and remain at the fetched baseline. The checks used only local emulators. In one rapid transition away from Shopping during checkout, Lemon was marked purchased before its Pantry write ran. Unchecking, checking again, and waiting for the Pantry confirmation completed the save. The existing callback timing is a separate follow-up for the Pantry and Shopping owners.
+
+[Normal Recipes tab](member5_evidence/recipes.png) · [Purchase saved to Pantry](member5_evidence/shopping-purchase.png) · [Pantry Assistant](member5_evidence/pantry-assistant.png) · [Planner after restart](member5_evidence/planner-after-restart.png) · [Account B planner](member5_evidence/account-b-planner.png) · [Retryable handoff](member5_evidence/retryable-handoff.png)

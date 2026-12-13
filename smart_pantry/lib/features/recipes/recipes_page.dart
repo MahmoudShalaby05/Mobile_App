@@ -134,14 +134,18 @@ Future<void> showRecipe(
   RecipeMatch match,
   AddRecipeIngredients? addMissing, {
   Widget Function(Widget)? guard,
-}) => Navigator.of(context).push<void>(
-  MaterialPageRoute(
-    builder: (_) {
-      final page = _RecipeDetail(match: match, addMissing: addMissing);
-      return guard?.call(page) ?? page;
-    },
-  ),
-);
+  VoidCallback? onShoppingUpdated,
+}) async {
+  final shoppingUpdated = await Navigator.of(context).push<bool>(
+    MaterialPageRoute(
+      builder: (_) {
+        final page = _RecipeDetail(match: match, addMissing: addMissing);
+        return guard?.call(page) ?? page;
+      },
+    ),
+  );
+  if (context.mounted && shoppingUpdated == true) onShoppingUpdated?.call();
+}
 
 class _RecipeDetail extends StatefulWidget {
   const _RecipeDetail({required this.match, required this.addMissing});
@@ -162,13 +166,15 @@ class _RecipeDetailState extends State<_RecipeDetail> {
     try {
       await widget.addMissing!(widget.match.shortfalls);
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.of(context).pop();
+        Navigator.of(context).pop(true);
       }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Could not add all ingredients. Please try again.'),
+            content: Text(
+              'Could not add the ingredients to your shopping list. Please try again.',
+            ),
           ),
         );
       }
@@ -260,8 +266,6 @@ class _IngredientRow extends StatelessWidget {
     dense: true,
     contentPadding: EdgeInsets.zero,
     title: Text(ingredient.name),
-    trailing: Text(
-      '${recipeQuantityLabel(ingredient.quantity)} ${ingredient.unit}',
-    ),
+    trailing: Text(recipeAmountLabel(ingredient.quantity, ingredient.unit)),
   );
 }

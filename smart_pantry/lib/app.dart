@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,9 +18,12 @@ import 'features/pantry/purchase_to_pantry.dart';
 import 'features/pantry/screens/edit_food_screen.dart';
 import 'features/pantry/screens/pantry_screen.dart';
 import 'features/pantry/services/pantry_service.dart';
+import 'features/recipes/meal_plan_repository.dart';
 import 'features/recipes/recipe.dart';
 import 'features/recipes/recipe_catalog.dart';
 import 'features/recipes/recipe_matcher.dart';
+import 'features/recipes/recipe_providers.dart';
+import 'features/recipes/recipes_feature.dart';
 import 'features/recipes/recipes_page.dart';
 import 'features/shopping/shopping_firestore_page.dart';
 import 'features/shopping/shopping_page.dart';
@@ -37,7 +42,7 @@ class SmartPantryApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => authenticationEnabled
       ? const _SessionApp()
-      : _pantryApp(const _PantryShell());
+      : ProviderScope(child: _pantryApp(const _PantryShell()));
 }
 
 MaterialApp _pantryApp(Widget home, {Key? key}) => MaterialApp(
@@ -215,9 +220,16 @@ class _PantryShell extends StatefulWidget {
 class _PantryShellState extends State<_PantryShell> {
   final _pantry = demoPantry();
   final _shopping = [...demoShopping];
+  final _guestMealPlanner = MemoryMealPlanRepository();
   int _selected = 0;
   int _nextShoppingId = 0;
   int _nextPantryId = 0;
+
+  @override
+  void dispose() {
+    unawaited(_guestMealPlanner.dispose());
+    super.dispose();
+  }
 
   void _open(int index) => setState(() => _selected = index);
   ShoppingItem? _findDuplicateShoppingItem(
@@ -384,31 +396,7 @@ class _PantryShellState extends State<_PantryShell> {
 
   Future<void> _addMissingToSavedList(List<Ingredient> missing) async {
     final providers = ProviderScope.containerOf(context, listen: false);
-    try {
-      final session = providers.read(shoppingSessionProvider).value;
-      if (session == null) throw const ShoppingSessionInactiveException();
-      // The controller is auto-disposed, so keep it alive while saving.
-      final controller = providers.listen(
-        shoppingMutationControllerProvider(session),
-        (_, _) {},
-      );
-      try {
-        await controller.read().addMissingIngredients(ingredients: missing);
-      } finally {
-        controller.close();
-      }
-      if (mounted) _open(3);
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Could not add the ingredients to your shopping list. '
-            'Please try again.',
-          ),
-        ),
-      );
-    }
+    await addRecipeShortfalls(providers, widget.user!.uid, missing);
   }
 
   void _addMissing(List<Ingredient> missing) {
@@ -439,13 +427,22 @@ class _PantryShellState extends State<_PantryShell> {
           );
         }
       }
-      _selected = 3;
     });
   }
 
   // Guests use the in-memory demo data. Signed-in users use their saved pantry
   // and shopping list. Unavailable data is never shown as empty.
   Widget _buildPage(BuildContext context) {
+    if (_selected == 4) {
+      return widget.user == null
+          ? RecipesFeature.guest(
+              pantry: _pantry,
+              mealPlanner: _guestMealPlanner,
+              addMissing: _addMissing,
+              onShoppingUpdated: () => _open(3),
+            )
+          : RecipesFeature(onShoppingUpdated: () => _open(3));
+    }
     if (widget.user == null) {
       return _buildTab(
         context,
@@ -501,6 +498,7 @@ class _PantryShellState extends State<_PantryShell> {
       context,
       match,
       widget.user == null ? _addMissing : _addMissingToSavedList,
+      onShoppingUpdated: () => _open(3),
     );
 
     return switch (_selected) {
@@ -535,7 +533,7 @@ class _PantryShellState extends State<_PantryShell> {
         onEditItem: _editShoppingItem,
         onDeleteItem: _deleteShoppingItem,
       ),
-      _ => RecipesPage(matches: recommendations, onOpen: openRecipe),
+      _ => throw StateError('Unexpected tab index: $_selected'),
     };
   }
 
