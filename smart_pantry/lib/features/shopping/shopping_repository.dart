@@ -7,6 +7,7 @@ import '../../models/food_item.dart';
 import '../../models/shopping_item.dart';
 import '../recipes/recipe.dart';
 import 'shopping_item_firestore.dart';
+import 'shopping_pending_identity.dart';
 
 class ShoppingListSnapshot {
   final List<ShoppingItem> items;
@@ -334,22 +335,83 @@ class ShoppingRepository {
     }).toList();
   }
 
-  void _requireNoDuplicate({
-    required Iterable<ShoppingItem> items,
-    required String name,
-    required String unit,
-    String? excludeId,
-  }) {
-    final duplicate = findDuplicateItem(
-      items: items,
-      name: name,
-      unit: unit,
-      excludeId: excludeId,
-    );
+  DocumentReference<Map<String, dynamic>> _pendingKey(
+    String uid,
+    ShoppingPendingIdentity identity,
+  ) => _firestore
+      .collection('users')
+      .doc(uid)
+      .collection('shoppingPendingKeys')
+      .doc(identity.documentKey);
 
-    if (duplicate != null) {
-      throw DuplicateShoppingItemException(duplicate);
+  // The server query discovers unindexed legacy IDs only. Every attempt reads
+  // the common key (including its absence) and rechecks candidates in the
+  // transaction. A retry can therefore see an owner missing from the query.
+  Future<ShoppingItem?> _pendingOwner(
+    Transaction transaction,
+    String uid,
+    ShoppingPendingIdentity identity,
+    List<ShoppingItem> items,
+    void Function() requireActiveUser, {
+    String? excludeId,
+    bool mergingRecipe = false,
+  }) async {
+    final key = await transaction.get(_pendingKey(uid, identity));
+    requireActiveUser();
+    final ownerId = key.data()?['itemId'];
+    final legacyIds = items
+        .where(identity.matches)
+        .map((item) => item.id)
+        .toSet();
+    final candidates = <String>{if (ownerId is String) ownerId, ...legacyIds}
+      ..remove(excludeId);
+
+    ShoppingItem? owner;
+    for (final id in candidates) {
+      final snapshot = await transaction.get(_shoppingDocument(uid, id));
+      requireActiveUser();
+      if (!snapshot.exists) {
+        if (mergingRecipe && legacyIds.contains(id)) {
+          throw ShoppingItemNotFoundException(id);
+        }
+        continue;
+      }
+      final current = _decodeDocument(id, snapshot.data()!);
+      if (!identity.matches(current)) {
+        // A recipe that observed this item must not silently recreate it
+        // after another device purchased or renamed it.
+        if (mergingRecipe && legacyIds.contains(id)) {
+          throw StaleShoppingItemException(current);
+        }
+        continue;
+      }
+      // Never silently combine or discard pre-existing duplicate records.
+      if (owner != null) throw DuplicateShoppingItemException(owner);
+      owner = current;
     }
+    return owner;
+  }
+
+  void _reserve(Transaction transaction, String uid, ShoppingItem item) {
+    final identity = ShoppingPendingIdentity(item.name, item.unit);
+    transaction.set(_pendingKey(uid, identity), {
+      'itemId': item.id,
+      'normalizedName': identity.normalizedName,
+      'normalizedUnit': identity.normalizedUnit,
+    });
+  }
+
+  Future<DocumentReference<Map<String, dynamic>>?> _ownedKey(
+    Transaction transaction,
+    String uid,
+    String itemId,
+    ShoppingPendingIdentity identity,
+    void Function() requireActiveUser,
+  ) async {
+    final key = _pendingKey(uid, identity);
+    final snapshot = await transaction.get(key);
+    requireActiveUser();
+    return snapshot.data()?['itemId'] == itemId ? key : null;
   }
 
   Stream<ShoppingListSnapshot> watchItems(String uid) async* {
@@ -408,11 +470,7 @@ class ShoppingRepository {
 
       requireActiveUser();
 
-      if (items.any((item) => item.id == itemId)) {
-        throw ShoppingItemAlreadyExistsException(itemId);
-      }
-
-      _requireNoDuplicate(items: items, name: name, unit: unit);
+      final identity = ShoppingPendingIdentity(name, unit);
 
       await _runTransaction((transaction) async {
         requireActiveUser();
@@ -425,6 +483,16 @@ class ShoppingRepository {
           throw ShoppingItemAlreadyExistsException(itemId);
         }
 
+        final owner = await _pendingOwner(
+          transaction,
+          uid,
+          identity,
+          items,
+          requireActiveUser,
+        );
+        requireActiveUser();
+        if (owner != null) throw DuplicateShoppingItemException(owner);
+        _reserve(transaction, uid, item);
         transaction.set(document, data);
       });
     }, requireActiveSession: requireActiveSession);
@@ -487,12 +555,29 @@ class ShoppingRepository {
         }
 
         if (!existingItem.isPurchased) {
-          _requireNoDuplicate(
-            items: items,
-            name: name,
-            unit: unit,
+          final identity = ShoppingPendingIdentity(name, unit);
+          final owner = await _pendingOwner(
+            transaction,
+            uid,
+            identity,
+            items,
+            requireActiveUser,
             excludeId: itemId,
           );
+          requireActiveUser();
+          if (owner != null) throw DuplicateShoppingItemException(owner);
+          if (!identity.matches(existingItem)) {
+            final oldKey = await _ownedKey(
+              transaction,
+              uid,
+              itemId,
+              ShoppingPendingIdentity(existingItem.name, existingItem.unit),
+              requireActiveUser,
+            );
+            requireActiveUser();
+            if (oldKey != null) transaction.delete(oldKey);
+          }
+          _reserve(transaction, uid, updatedItem);
         }
 
         transaction.update(document, data);
@@ -557,13 +642,32 @@ class ShoppingRepository {
           return;
         }
 
-        if (!isPurchased) {
-          _requireNoDuplicate(
-            items: items,
-            name: existingItem.name,
-            unit: existingItem.unit,
+        if (isPurchased) {
+          final oldKey = await _ownedKey(
+            transaction,
+            uid,
+            itemId,
+            ShoppingPendingIdentity(existingItem.name, existingItem.unit),
+            requireActiveUser,
+          );
+          requireActiveUser();
+          if (oldKey != null) transaction.delete(oldKey);
+        } else {
+          final identity = ShoppingPendingIdentity(
+            existingItem.name,
+            existingItem.unit,
+          );
+          final owner = await _pendingOwner(
+            transaction,
+            uid,
+            identity,
+            items,
+            requireActiveUser,
             excludeId: itemId,
           );
+          requireActiveUser();
+          if (owner != null) throw DuplicateShoppingItemException(owner);
+          _reserve(transaction, uid, existingItem);
         }
 
         transaction.update(document, {
@@ -613,74 +717,47 @@ class ShoppingRepository {
 
         requireActiveUser();
 
-        final existingItem = findDuplicateItem(
-          items: items,
-          name: ingredient.name,
-          unit: ingredient.unit,
+        final identity = ShoppingPendingIdentity(
+          ingredient.name,
+          ingredient.unit,
         );
-
-        if (existingItem == null) {
-          final itemId = allocateItemId(uid);
-
-          final document = _shoppingDocument(uid, itemId);
-
-          final newItem = ShoppingItem(
-            itemId,
-            ingredient.name.trim(),
-            ingredient.quantity,
-            ingredient.unit,
-          );
-
-          final data = ShoppingItemFirestore.toFirestore(newItem);
-
-          await _runTransaction((transaction) async {
-            requireActiveUser();
-
-            final existingDocument = await transaction.get(document);
-
-            requireActiveUser();
-
-            if (existingDocument.exists) {
-              throw ShoppingItemAlreadyExistsException(itemId);
-            }
-
-            transaction.set(document, data);
-          });
-
-          continue;
-        }
-
-        final document = _shoppingDocument(uid, existingItem.id);
+        final item = ShoppingItem(
+          allocateItemId(uid),
+          ingredient.name.trim(),
+          ingredient.quantity,
+          ingredient.unit,
+        );
+        final data = ShoppingItemFirestore.toFirestore(item);
 
         await _runTransaction((transaction) async {
           requireActiveUser();
-
-          final existingDocument = await transaction.get(document);
-
+          final owner = await _pendingOwner(
+            transaction,
+            uid,
+            identity,
+            items,
+            requireActiveUser,
+            mergingRecipe: true,
+          );
           requireActiveUser();
 
-          if (!existingDocument.exists) {
-            throw ShoppingItemNotFoundException(existingItem.id);
-          }
-
-          final currentItem = _decodeDocument(
-            existingDocument.id,
-            existingDocument.data()!,
-          );
-
-          if (currentItem.isPurchased ||
-              normalizeName(currentItem.name) !=
-                  normalizeName(ingredient.name) ||
-              normalizeShoppingUnit(currentItem.unit) !=
-                  normalizeShoppingUnit(ingredient.unit)) {
-            throw StaleShoppingItemException(currentItem);
-          }
-
-          if (currentItem.quantity >= ingredient.quantity) {
+          if (owner != null) {
+            final document = _shoppingDocument(uid, owner.id);
+            _reserve(transaction, uid, owner);
+            if (owner.quantity < ingredient.quantity) {
+              transaction.update(document, {'quantity': ingredient.quantity});
+            }
             return;
           }
 
-          transaction.update(document, {'quantity': ingredient.quantity});
+          final document = _shoppingDocument(uid, item.id);
+          final existingDocument = await transaction.get(document);
+          requireActiveUser();
+          if (existingDocument.exists) {
+            throw ShoppingItemAlreadyExistsException(item.id);
+          }
+          _reserve(transaction, uid, item);
+          transaction.set(document, data);
         });
       }
     }, requireActiveSession: requireActiveSession);
@@ -712,6 +789,21 @@ class ShoppingRepository {
           throw ShoppingItemNotFoundException(itemId);
         }
 
+        // A malformed quantity must not prevent deletion of a corrupt item.
+        final data = existingDocument.data()!;
+        final name = data['name'];
+        final unit = data['unit'];
+        if (data['isPurchased'] != true && name is String && unit is String) {
+          final key = await _ownedKey(
+            transaction,
+            uid,
+            itemId,
+            ShoppingPendingIdentity(name, unit),
+            requireActiveUser,
+          );
+          requireActiveUser();
+          if (key != null) transaction.delete(key);
+        }
         transaction.delete(document);
       });
     }, requireActiveSession: requireActiveSession);
