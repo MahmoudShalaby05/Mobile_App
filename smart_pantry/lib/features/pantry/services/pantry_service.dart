@@ -64,6 +64,14 @@ class PantryDocument {
 abstract class PantryDocumentStore {
   Future<String> add(String uid, Map<String, dynamic> data);
   Future<void> set(String uid, String id, Map<String, dynamic> data);
+
+  /// Writes [data] to document [id] only if it does not exist yet. Returns
+  /// the data already stored there, or null when this call created it.
+  Future<Map<String, dynamic>?> createIfAbsent(
+    String uid,
+    String id,
+    Map<String, dynamic> data,
+  );
   Future<void> delete(String uid, String id);
   Future<List<PantryDocument>> list(String uid);
   Stream<List<PantryDocument>> watch(String uid);
@@ -96,6 +104,30 @@ class FirestorePantryDocumentStore implements PantryDocumentStore {
   Future<void> set(String uid, String id, Map<String, dynamic> data) async {
     try {
       await _items(uid).doc(id).set(data);
+    } on FirebaseException catch (error) {
+      throw PantryException.fromFirebase(error);
+    } catch (error) {
+      throw PantryException(
+        'Firestore is not available. Connect Firebase before saving pantry items.',
+        cause: error,
+      );
+    }
+  }
+
+  @override
+  Future<Map<String, dynamic>?> createIfAbsent(
+    String uid,
+    String id,
+    Map<String, dynamic> data,
+  ) async {
+    final doc = _items(uid).doc(id);
+    try {
+      return await _firestore.runTransaction((transaction) async {
+        final existing = await transaction.get(doc);
+        if (existing.exists) return existing.data();
+        transaction.set(doc, data);
+        return null;
+      });
     } on FirebaseException catch (error) {
       throw PantryException.fromFirebase(error);
     } catch (error) {
@@ -213,6 +245,43 @@ class PantryService {
     }
     await _store.set(uid, item.id, payload);
     return FoodItem.fromMap(payload, id: item.id);
+  }
+
+  /// Saves a bought shopping item once per purchase, however often it is
+  /// retried (lost acknowledgement, app restart, another device).
+  ///
+  /// [purchaseId] must be a stable ID for this one purchase event, supplied
+  /// by Shopping. The item is stored at `purchase-<purchaseId>`. If that
+  /// document already exists, nothing is written and the stored item is
+  /// returned, so a retry never duplicates the batch or overwrites edits the
+  /// user made since.
+  Future<FoodItem> addPurchasedFoodItem(
+    FoodItem item, {
+    required String purchaseId,
+  }) async {
+    final uid = _uid();
+    final id = purchaseDocumentId(purchaseId);
+    final payload = _payload(
+      item.copyWith(dateAdded: item.dateAdded ?? DateTime.now()),
+    );
+    final existing = await _store.createIfAbsent(uid, id, payload);
+    if (existing == null) return FoodItem.fromMap(payload, id: id);
+    final stored = _readItems([PantryDocument(id: id, data: existing)]);
+    if (stored.isEmpty) {
+      throw const PantryException(
+        'This purchase is already in your pantry but could not be read.',
+      );
+    }
+    return stored.single;
+  }
+
+  /// Pantry document ID for a purchase event.
+  static String purchaseDocumentId(String purchaseId) {
+    final trimmed = purchaseId.trim();
+    if (trimmed.isEmpty || trimmed.contains('/') || trimmed.length > 500) {
+      throw const PantryException('Invalid purchase ID.');
+    }
+    return 'purchase-$trimmed';
   }
 
   Future<List<FoodItem>> getFoodItems() async {

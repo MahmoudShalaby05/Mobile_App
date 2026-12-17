@@ -56,4 +56,60 @@ void main() {
       throwsA(isA<PantryUnauthenticatedException>()),
     );
   });
+
+  group('addPurchasedFoodItem', () {
+    test('a retried purchase creates only one pantry item', () async {
+      final first = await service.addPurchasedFoodItem(
+        testFoodItem(name: 'Milk'),
+        purchaseId: 'p1',
+      );
+      final retry = await service.addPurchasedFoodItem(
+        testFoodItem(name: 'Milk'),
+        purchaseId: 'p1',
+      );
+
+      expect(first.id, 'purchase-p1');
+      expect(retry.id, 'purchase-p1');
+      expect(await service.getFoodItems(), hasLength(1));
+    });
+
+    test('a retry keeps edits made after the first save', () async {
+      final saved = await service.addPurchasedFoodItem(
+        testFoodItem(name: 'Milk'),
+        purchaseId: 'p1',
+      );
+      await service.updateFoodItem(saved.copyWith(quantity: 4));
+
+      final retry = await service.addPurchasedFoodItem(
+        testFoodItem(name: 'Milk'),
+        purchaseId: 'p1',
+      );
+
+      expect(retry.quantity, 4);
+      expect((await service.getFoodItems()).single.quantity, 4);
+    });
+
+    test('different purchases of the same food are separate batches', () async {
+      await service.addPurchasedFoodItem(
+        testFoodItem(name: 'Milk'),
+        purchaseId: 'p1',
+      );
+      await service.addPurchasedFoodItem(
+        testFoodItem(name: 'Milk'),
+        purchaseId: 'p2',
+      );
+
+      expect(await service.getFoodItems(), hasLength(2));
+    });
+
+    test('rejects an empty or path-like purchase ID', () async {
+      for (final id in ['', '  ', 'a/b']) {
+        await expectLater(
+          service.addPurchasedFoodItem(testFoodItem(), purchaseId: id),
+          throwsA(isA<PantryException>()),
+        );
+      }
+      expect(await service.getFoodItems(), isEmpty);
+    });
+  });
 }
