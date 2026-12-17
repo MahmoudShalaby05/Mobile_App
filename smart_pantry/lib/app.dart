@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,12 +14,16 @@ import 'features/dashboard/dashboard_page.dart';
 import 'features/expiration/use_first_page.dart';
 import 'features/pantry/pantry_page.dart';
 import 'features/pantry/providers/pantry_provider.dart';
-import 'features/pantry/screens/add_food_screen.dart';
+import 'features/pantry/purchase_to_pantry.dart';
+import 'features/pantry/screens/edit_food_screen.dart';
 import 'features/pantry/screens/pantry_screen.dart';
 import 'features/pantry/services/pantry_service.dart';
+import 'features/recipes/meal_plan_repository.dart';
 import 'features/recipes/recipe.dart';
 import 'features/recipes/recipe_catalog.dart';
 import 'features/recipes/recipe_matcher.dart';
+import 'features/recipes/recipe_providers.dart';
+import 'features/recipes/recipes_feature.dart';
 import 'features/recipes/recipes_page.dart';
 import 'features/shopping/shopping_firestore_page.dart';
 import 'features/shopping/shopping_page.dart';
@@ -36,7 +42,7 @@ class SmartPantryApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => authenticationEnabled
       ? const _SessionApp()
-      : _pantryApp(const _PantryShell());
+      : ProviderScope(child: _pantryApp(const _PantryShell()));
 }
 
 MaterialApp _pantryApp(Widget home, {Key? key}) => MaterialApp(
@@ -214,9 +220,16 @@ class _PantryShell extends StatefulWidget {
 class _PantryShellState extends State<_PantryShell> {
   final _pantry = demoPantry();
   final _shopping = [...demoShopping];
+  final _guestMealPlanner = MemoryMealPlanRepository();
   int _selected = 0;
   int _nextShoppingId = 0;
   int _nextPantryId = 0;
+
+  @override
+  void dispose() {
+    unawaited(_guestMealPlanner.dispose());
+    super.dispose();
+  }
 
   void _open(int index) => setState(() => _selected = index);
   ShoppingItem? _findDuplicateShoppingItem(
@@ -311,7 +324,7 @@ class _PantryShellState extends State<_PantryShell> {
     setState(() {
       _shopping[index] = currentItem.toggle();
     });
-    if (!currentItem.isPurchased) _addPurchasedToPantry(currentItem);
+    if (!currentItem.isPurchased) _addPurchasedToPantry(currentItem, _pantry);
 
     return null;
   }
@@ -322,53 +335,68 @@ class _PantryShellState extends State<_PantryShell> {
     });
   }
 
-  // A shopping item has no expiration date, category or storage place, so the
-  // user completes them before the purchase is added to the pantry.
-  void _addPurchasedToPantry(ShoppingItem item) {
+  // Adds a checked-off shopping item to the pantry without leaving the list.
+  // Missing details are filled in by pantryItemForPurchase; the message offers
+  // Edit so the user can correct them.
+  Future<void> _addPurchasedToPantry(
+    ShoppingItem item,
+    List<FoodItem> pantry,
+  ) async {
     if (!mounted) return;
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => AddFoodScreen(
-          purchased: item,
-          onSave: widget.user == null ? _addDemoFood : null,
-        ),
-      ),
-    );
-  }
+    final messenger = ScaffoldMessenger.of(context);
+    final food = pantryItemForPurchase(item, pantry: pantry);
 
-  Future<void> _addDemoFood(FoodItem item) async {
-    setState(
-      () => _pantry.add(item.copyWith(id: 'purchased-${_nextPantryId++}')),
-    );
-  }
+    if (widget.user == null) {
+      setState(
+        () => _pantry.add(food.copyWith(id: 'purchased-${_nextPantryId++}')),
+      );
+      messenger.showSnackBar(
+        SnackBar(content: Text('Added ${food.name} to your pantry.')),
+      );
+      return;
+    }
 
-  Future<void> _addMissingToSavedList(List<Ingredient> missing) async {
     final providers = ProviderScope.containerOf(context, listen: false);
     try {
-      final session = providers.read(shoppingSessionProvider).value;
-      if (session == null) throw const ShoppingSessionInactiveException();
-      // The controller is auto-disposed, so keep it alive while saving.
-      final controller = providers.listen(
-        shoppingMutationControllerProvider(session),
-        (_, _) {},
-      );
-      try {
-        await controller.read().addMissingIngredients(ingredients: missing);
-      } finally {
-        controller.close();
-      }
-      if (mounted) _open(3);
-    } catch (_) {
+      final saved = await providers
+          .read(pantryServiceProvider)
+          .addFoodItem(food);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+      messenger.showSnackBar(
+        SnackBar(
           content: Text(
-            'Could not add the ingredients to your shopping list. '
-            'Please try again.',
+            'Added ${saved.name} to your pantry. '
+            'Expires ${formatFoodDate(saved.expirationDate)}.',
+          ),
+          action: SnackBarAction(
+            label: 'Edit',
+            onPressed: () {
+              if (!mounted) return;
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => EditFoodScreen(item: saved),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            '${item.name} was checked off but could not be added to your '
+            'pantry. ${pantryErrorMessage(error)}',
           ),
         ),
       );
     }
+  }
+
+  Future<void> _addMissingToSavedList(List<Ingredient> missing) async {
+    final providers = ProviderScope.containerOf(context, listen: false);
+    await addRecipeShortfalls(providers, widget.user!.uid, missing);
   }
 
   void _addMissing(List<Ingredient> missing) {
@@ -399,13 +427,22 @@ class _PantryShellState extends State<_PantryShell> {
           );
         }
       }
-      _selected = 3;
     });
   }
 
   // Guests use the in-memory demo data. Signed-in users use their saved pantry
   // and shopping list. Unavailable data is never shown as empty.
   Widget _buildPage(BuildContext context) {
+    if (_selected == 4) {
+      return widget.user == null
+          ? RecipesFeature.guest(
+              pantry: _pantry,
+              mealPlanner: _guestMealPlanner,
+              addMissing: _addMissing,
+              onShoppingUpdated: () => _open(3),
+            )
+          : RecipesFeature(onShoppingUpdated: () => _open(3));
+    }
     if (widget.user == null) {
       return _buildTab(
         context,
@@ -459,8 +496,11 @@ class _PantryShellState extends State<_PantryShell> {
 
     void openRecipe(RecipeMatch match) => showRecipe(
       context,
-      match,
+      match.recipe,
       widget.user == null ? _addMissing : _addMissingToSavedList,
+      sessionUid: widget.user?.uid,
+      guestPantry: widget.user == null ? _pantry : null,
+      onShoppingUpdated: () => _open(3),
     );
 
     return switch (_selected) {
@@ -485,7 +525,7 @@ class _PantryShellState extends State<_PantryShell> {
       2 => UseFirstPage(items: pantry),
       3 when widget.user != null => ShoppingFirestorePage(
         pantry: pantry,
-        onPurchased: _addPurchasedToPantry,
+        onPurchased: (item) => _addPurchasedToPantry(item, pantry),
       ),
       3 => ShoppingPage(
         items: _shopping,
@@ -495,7 +535,7 @@ class _PantryShellState extends State<_PantryShell> {
         onEditItem: _editShoppingItem,
         onDeleteItem: _deleteShoppingItem,
       ),
-      _ => RecipesPage(matches: recommendations, onOpen: openRecipe),
+      _ => throw StateError('Unexpected tab index: $_selected'),
     };
   }
 

@@ -101,7 +101,8 @@ class _RecipeCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            AspectRatio(aspectRatio: 1.65, child: RecipePhoto(match.recipe)),
+            if (match.recipe.imageAsset != null)
+              AspectRatio(aspectRatio: 1.65, child: RecipePhoto(match.recipe)),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
               child: Column(
