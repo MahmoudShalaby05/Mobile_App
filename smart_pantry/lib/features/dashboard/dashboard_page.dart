@@ -15,15 +15,19 @@ class DashboardPage extends StatelessWidget {
     required this.open,
     this.displayName,
     this.isDemo = true,
+    this.onAddFood,
+    this.recommendationStatus,
     super.key,
   });
 
   final String? displayName;
   final bool isDemo;
+  final VoidCallback? onAddFood;
   final int pantryCount;
   final List<FoodItem> urgent;
   final int shoppingCount;
   final List<RecipeMatch> recommendations;
+  final Widget? recommendationStatus;
   final ValueChanged<RecipeMatch> openRecipe;
   final ValueChanged<int> open;
 
@@ -50,6 +54,18 @@ class DashboardPage extends StatelessWidget {
           style: TextStyle(color: leaf),
         ),
         const SizedBox(height: 18),
+        if (onAddFood case final addFood?) ...[
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+              onPressed: addFood,
+              icon: const Icon(Icons.add),
+              label: const Text('Add food'),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         if (isDemo)
           const Text(
             'Demo data for this session',
@@ -93,7 +109,9 @@ class DashboardPage extends StatelessWidget {
           onPressed: () => open(4),
         ),
         const SizedBox(height: 8),
-        if (recommendations.isEmpty)
+        if (recommendationStatus case final status?)
+          status
+        else if (recommendations.isEmpty)
           const DashboardSectionStatus.empty(
             message: 'No recipe matches yet. Browse recipes for ideas.',
           )
