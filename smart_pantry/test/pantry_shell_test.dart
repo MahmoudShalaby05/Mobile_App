@@ -9,10 +9,10 @@ import 'package:smart_pantry/features/dashboard/dashboard_page.dart';
 import 'package:smart_pantry/features/expiration/use_first_page.dart';
 import 'package:smart_pantry/features/pantry/pantry.dart';
 import 'package:smart_pantry/features/pantry/pantry_page.dart';
-import 'package:smart_pantry/features/recipes/recipes_page.dart';
-import 'package:smart_pantry/features/recipes/recipe.dart';
+import 'package:smart_pantry/features/recipes/recipes.dart';
 import 'package:smart_pantry/features/shopping/shopping_page.dart';
 import 'package:smart_pantry/features/shopping/shopping_repository.dart';
+import 'package:smart_pantry/features/pantry/pantry_page.dart' show PantryPage;
 import 'package:smart_pantry/models/shopping_item.dart';
 import 'package:smart_pantry/providers/firebase_providers.dart';
 import 'package:smart_pantry/providers/shopping_providers.dart';
@@ -44,6 +44,24 @@ class _Auth extends Fake implements FirebaseAuth {
 
 class _Store extends MemoryPantryDocumentStore {
   final failing = <String>{};
+  final readOverrides = <String, List<PantryDocument>>{};
+  bool failAdds = false;
+  bool failReads = false;
+  Completer<List<PantryDocument>>? pendingRead;
+
+  @override
+  Future<String> add(String uid, Map<String, dynamic> data) async {
+    if (failAdds) throw const PantryException('Pantry is offline.');
+    return super.add(uid, data);
+  }
+
+  @override
+  Future<List<PantryDocument>> list(String uid) async {
+    if (failReads) throw const PantryException('Pantry is offline.');
+    final read = pendingRead;
+    if (read != null) return read.future;
+    return readOverrides[uid] ?? super.list(uid);
+  }
 
   @override
   Stream<List<PantryDocument>> watch(String uid) => failing.contains(uid)
@@ -54,6 +72,8 @@ class _Store extends MemoryPantryDocumentStore {
 class _ShoppingRepository extends Fake implements ShoppingRepository {
   List<ShoppingItem> items = const [ShoppingItem('milk', 'Milk', 1.125, 'L')];
   bool failWrites = false;
+  int handoffCount = 0;
+  Completer<void>? pendingHandoff;
   List<Ingredient> missing = const [];
   final _changes = StreamController<void>.broadcast();
 
@@ -92,6 +112,9 @@ class _ShoppingRepository extends Fake implements ShoppingRepository {
     required List<Ingredient> ingredients,
     void Function()? requireActiveSession,
   }) async {
+    handoffCount++;
+    await pendingHandoff?.future;
+    requireActiveSession?.call();
     if (failWrites) throw StateError('offline');
     missing = ingredients;
   }
@@ -99,24 +122,28 @@ class _ShoppingRepository extends Fake implements ShoppingRepository {
 
 Finder _row(String name) => find.widgetWithText(CheckboxListTile, name);
 
-Future<void> _chooseDateAndSave(WidgetTester tester) async {
-  await tester.tap(find.text('Choose date'));
-  await tester.pumpAndSettle();
-  await tester.tap(find.text('OK'));
-  await tester.pumpAndSettle();
-  await tester.tap(find.text('Save item'));
-  await tester.pumpAndSettle();
+DateTime _inDays(int days) {
+  final now = DateTime.now();
+  return DateTime(now.year, now.month, now.day + days);
 }
 
 void main() {
   late _Auth auth;
   late _Store store;
   late _ShoppingRepository shopping;
+  late Map<String, MemoryMealPlanRepository> planners;
 
   setUp(() {
     auth = _Auth();
     store = _Store();
     shopping = _ShoppingRepository();
+    planners = {
+      'a': MemoryMealPlanRepository(),
+      'b': MemoryMealPlanRepository(),
+    };
+    for (final planner in planners.values) {
+      addTearDown(planner.dispose);
+    }
   });
 
   Future<void> mount(WidgetTester tester) async {
@@ -131,6 +158,9 @@ void main() {
         overrides: [
           firebaseAuthProvider.overrideWithValue(auth),
           shoppingRepositoryProvider.overrideWithValue(shopping),
+          for (final entry in planners.entries)
+            mealPlanRepositoryProvider(entry.key)
+                .overrideWithValue(entry.value),
           pantryServiceProvider.overrideWithValue(
             PantryService.fromStore(auth: auth, store: store),
           ),
@@ -153,6 +183,28 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> openRecipe(WidgetTester tester, String title) async {
+    final page = tester.widget<RecipesPage>(find.byType(RecipesPage));
+    page.onOpen(
+      page.matches.singleWhere((match) => match.recipe.title == title),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> addMissing(WidgetTester tester) async {
+    final action = find.text('Add missing to shopping list');
+    await tester.ensureVisible(action);
+    await tester.pumpAndSettle();
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openPlanner(WidgetTester tester) async {
+    await open(tester, 'Recipes');
+    await tester.tap(find.text('Weekly meal planner'));
+    await tester.pumpAndSettle();
+  }
+
   Future<void> save(String uid, String name, double quantity, String unit) =>
       store.set(
         uid,
@@ -163,6 +215,12 @@ void main() {
             )
             .toMap(),
       );
+
+  Future<void> seedRiceBowlPantry() async {
+    await save('a', 'Rice', 150, 'Grams');
+    await save('a', 'Chickpeas', 200, 'Grams');
+    await save('a', 'Lemon', 1, 'Pieces');
+  }
 
   testWidgets('every tab uses the signed-in pantry, including form units', (
     tester,
@@ -191,6 +249,8 @@ void main() {
     );
 
     await open(tester, 'Recipes');
+    expect(find.text('24 recipes'), findsOneWidget);
+    expect(find.text('Ask Pantry Assistant'), findsOneWidget);
     final match = tester
         .widget<RecipesPage>(find.byType(RecipesPage))
         .matches
@@ -259,18 +319,29 @@ void main() {
     await tester.tap(_row('Milk'));
     await tester.pumpAndSettle();
 
-    expect(find.byType(AddFoodScreen), findsOneWidget);
-    expect(find.widgetWithText(TextFormField, 'Milk'), findsOneWidget);
-    expect(find.widgetWithText(TextFormField, '1.125'), findsOneWidget);
-    expect(find.text('Liters'), findsOneWidget);
-    expect(store.documentsFor('a'), isEmpty);
-    await _chooseDateAndSave(tester);
-
-    final saved = store.documentsFor('a').single.data;
-    expect(saved['name'], 'Milk');
-    expect(saved['quantity'], 1.125);
-    expect(saved['unit'], 'Liters');
+    // No redirect: the list stays on screen and the item is saved.
+    expect(find.byType(ShoppingPage), findsOneWidget);
+    expect(find.byType(EditFoodScreen), findsNothing);
     expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isTrue);
+    final saved = FoodItem.fromMap(
+      store.documentsFor('a').single.data,
+      id: 'milk',
+    );
+    expect(saved.name, 'Milk');
+    expect(saved.quantity, 1.125);
+    expect(saved.unit, 'Liters');
+    expect(saved.category, defaultPurchaseCategory);
+    expect(saved.storageLocation, defaultPurchaseStorageLocation);
+    expect(saved.expirationDate, _inDays(7));
+    expect(find.textContaining('Added Milk to your pantry'), findsOneWidget);
+
+    // Edit from the message corrects the guessed details.
+    await tester.tap(find.widgetWithText(SnackBarAction, 'Edit'));
+    await tester.pumpAndSettle();
+    expect(find.byType(EditFoodScreen), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
     await open(tester, 'Pantry');
     expect(find.byTooltip('Edit Milk'), findsOneWidget);
 
@@ -278,62 +349,334 @@ void main() {
     await open(tester, 'Shopping');
     await tester.tap(_row('Milk'));
     await tester.pumpAndSettle();
-    expect(find.byType(AddFoodScreen), findsNothing);
+    expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isFalse);
     expect(store.documentsFor('a'), hasLength(1));
   });
 
-  testWidgets('going back or failing to check off adds nothing', (
+  testWidgets('a repeat purchase reuses the earlier batch details', (
     tester,
   ) async {
+    await store.set(
+      'a',
+      'old-milk',
+      testFoodItem(
+        name: 'milk ',
+        category: 'Dairy',
+        location: 'Freezer',
+      ).copyWith(dateAdded: _inDays(-10), expirationDate: _inDays(-5)).toMap(),
+    );
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Shopping');
+    await tester.tap(_row('Milk'));
+    await tester.pumpAndSettle();
+
+    final added = store
+        .documentsFor('a')
+        .where((doc) => doc.id != 'old-milk')
+        .map((doc) => FoodItem.fromMap(doc.data, id: doc.id))
+        .single;
+    expect(added.category, 'Dairy');
+    expect(added.storageLocation, 'Freezer');
+    expect(added.expirationDate, _inDays(5));
+  });
+
+  testWidgets('a failed pantry save is reported and keeps the check', (
+    tester,
+  ) async {
+    store.failAdds = true;
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Shopping');
+    await tester.tap(_row('Milk'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isTrue);
+    expect(store.documentsFor('a'), isEmpty);
+    expect(
+      find.textContaining(
+        'Milk was checked off but could not be added to your pantry',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('failing to check off adds nothing', (tester) async {
     await mount(tester);
     await signIn(tester, 'a');
     await open(tester, 'Shopping');
     shopping.failWrites = true;
     await tester.tap(_row('Milk'));
     await tester.pumpAndSettle();
-    expect(find.byType(AddFoodScreen), findsNothing);
     expect(
       find.textContaining('Could not update the shopping item'),
       findsOneWidget,
     );
-
-    shopping.failWrites = false;
-    await tester.tap(_row('Milk'));
-    await tester.pumpAndSettle();
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isTrue);
+    expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isFalse);
     expect(store.documentsFor('a'), isEmpty);
   });
 
-  testWidgets('missing recipe ingredients go to the saved shopping list', (
+  testWidgets('recipe shopping failures keep details open and retry succeeds', (
     tester,
   ) async {
     await mount(tester);
     await signIn(tester, 'a');
-    Future<void> addMissing() async {
-      await open(tester, 'Recipes');
-      final page = tester.widget<RecipesPage>(find.byType(RecipesPage));
-      page.onOpen(page.matches.first);
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Add missing to shopping list'));
-      await tester.tap(find.text('Add missing to shopping list'));
-      await tester.pumpAndSettle();
-    }
+    await open(tester, 'Recipes');
+    await openRecipe(tester, 'Spinach & chickpea rice bowl');
+    expect(find.text('1 piece'), findsWidgets);
+    expect(find.text('1 pieces'), findsNothing);
 
     shopping.failWrites = true;
-    await addMissing();
+    await addMissing(tester);
     expect(
       find.textContaining('Could not add the ingredients'),
       findsOneWidget,
     );
-    expect(find.byType(RecipesPage), findsOneWidget);
+    expect(find.text('Add missing to shopping list'), findsOneWidget);
+    expect(find.byType(ShoppingPage), findsNothing);
 
     shopping.failWrites = false;
-    await addMissing();
-    expect(shopping.missing, isNotEmpty);
+    await addMissing(tester);
+    expect(shopping.missing.map((ingredient) => ingredient.name), [
+      'Rice',
+      'Spinach',
+      'Chickpeas',
+      'Lemon',
+    ]);
+    expect(shopping.missing.last.unit, 'pieces');
     expect(find.byType(ShoppingPage), findsOneWidget);
   });
+
+  testWidgets('dashboard recipe details use the same retryable handoff', (
+    tester,
+  ) async {
+    await mount(tester);
+    await signIn(tester, 'a');
+    final dashboard = tester.widget<DashboardPage>(find.byType(DashboardPage));
+    dashboard.openRecipe(dashboard.recommendations.first);
+    await tester.pumpAndSettle();
+
+    shopping.failWrites = true;
+    await addMissing(tester);
+    expect(
+      find.textContaining('Could not add the ingredients'),
+      findsOneWidget,
+    );
+    expect(find.text('Add missing to shopping list'), findsOneWidget);
+    shopping.failWrites = false;
+    await addMissing(tester);
+    expect(find.byType(ShoppingPage), findsOneWidget);
+  });
+
+  testWidgets('open recipe reflects replenishment and subsequent stock loss', (
+    tester,
+  ) async {
+    await seedRiceBowlPantry();
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Recipes');
+    await openRecipe(tester, 'Spinach & chickpea rice bowl');
+    expect(find.text('Still needed'), findsOneWidget);
+
+    await save('a', 'Spinach', 80, 'Grams');
+    await tester.pumpAndSettle();
+    expect(find.text('Ready to cook'), findsOneWidget);
+    expect(find.text('Still needed'), findsNothing);
+    expect(find.text('Add missing to shopping list'), findsNothing);
+    expect(shopping.handoffCount, 0);
+
+    final spinach = store
+        .documentsFor('a')
+        .singleWhere((document) => document.id == 'Spinach');
+    await store.set('a', 'Spinach', {
+      ...spinach.data,
+      'expirationDate': _inDays(-1),
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Ready to cook'), findsNothing);
+    expect(find.text('Still needed'), findsOneWidget);
+    expect(find.text('80 g'), findsNWidgets(2));
+  });
+
+  testWidgets('open dashboard recipe sends only the remaining quantity', (
+    tester,
+  ) async {
+    await seedRiceBowlPantry();
+    await mount(tester);
+    await signIn(tester, 'a');
+    final dashboard = tester.widget<DashboardPage>(find.byType(DashboardPage));
+    dashboard.openRecipe(
+      dashboard.recommendations.singleWhere(
+        (match) => match.recipe.title == 'Spinach & chickpea rice bowl',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('80 g'), findsNWidgets(2));
+
+    await save('a', 'Spinach', 0.03, 'Kilograms');
+    await tester.pumpAndSettle();
+    expect(find.text('80 g'), findsOneWidget);
+    expect(find.text('50 g'), findsOneWidget);
+    await addMissing(tester);
+    expect(shopping.handoffCount, 1);
+    expect(shopping.missing.single.name, 'Spinach');
+    expect(shopping.missing.single.quantity, closeTo(50, 0.000001));
+    expect(shopping.missing.single.unit, 'g');
+  });
+
+  testWidgets('submission checks newer stock even before the stream updates', (
+    tester,
+  ) async {
+    await seedRiceBowlPantry();
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Recipes');
+    await openRecipe(tester, 'Spinach & chickpea rice bowl');
+
+    store.readOverrides['a'] = [
+      ...store.documentsFor('a'),
+      PantryDocument(
+        id: 'spinach-from-other-client',
+        data: testFoodItem(
+          name: 'Spinach',
+          quantity: 80,
+          unit: 'Grams',
+        ).copyWith(expirationDate: _inDays(1)).toMap(),
+      ),
+    ];
+    await addMissing(tester);
+    expect(shopping.handoffCount, 0);
+    expect(find.byType(ShoppingPage), findsNothing);
+    expect(
+      find.text('You already have all the ingredients for this recipe.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('recipe submission blocks a failed Pantry check and can retry', (
+    tester,
+  ) async {
+    await seedRiceBowlPantry();
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Recipes');
+    await openRecipe(tester, 'Spinach & chickpea rice bowl');
+
+    store.failReads = true;
+    await addMissing(tester);
+    expect(shopping.handoffCount, 0);
+    expect(
+      find.text('Could not check your pantry. Please try again.'),
+      findsOneWidget,
+    );
+    expect(find.text('Add missing to shopping list'), findsOneWidget);
+
+    store.failReads = false;
+    await addMissing(tester);
+    expect(shopping.handoffCount, 1);
+    expect(shopping.missing.single.quantity, 80);
+    expect(find.byType(ShoppingPage), findsOneWidget);
+  });
+
+  testWidgets(
+    'a Pantry check that finishes after switching accounts cannot add items',
+    (tester) async {
+      await seedRiceBowlPantry();
+      await mount(tester);
+      await signIn(tester, 'a');
+      await open(tester, 'Recipes');
+      await openRecipe(tester, 'Spinach & chickpea rice bowl');
+      final pending = Completer<List<PantryDocument>>();
+      store.pendingRead = pending;
+      await addMissing(tester);
+      expect(find.text('Adding ingredients…'), findsOneWidget);
+
+      await signIn(tester, 'b');
+      pending.complete(store.documentsFor('a'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DashboardPage), findsOneWidget);
+      expect(find.byType(ShoppingPage), findsNothing);
+      expect(shopping.handoffCount, 0);
+    },
+  );
+
+  testWidgets('an old recipe request cannot navigate the next account', (
+    tester,
+  ) async {
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Recipes');
+    await openRecipe(tester, 'Spinach & chickpea rice bowl');
+    final pending = Completer<void>();
+    shopping.pendingHandoff = pending;
+    await addMissing(tester);
+    expect(find.text('Adding ingredients…'), findsOneWidget);
+
+    await signIn(tester, 'b');
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(DashboardPage), findsOneWidget);
+    expect(find.byType(ShoppingPage), findsNothing);
+    expect(shopping.missing, isEmpty);
+  });
+
+  testWidgets(
+    'the planner loads only the active account and restores it on return',
+    (tester) async {
+      await mount(tester);
+      await signIn(tester, 'a');
+      await openPlanner(tester);
+      await tester.tap(find.text('Add a meal').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Cheesy spinach scramble');
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(ListTile, 'Cheesy spinach scramble'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Cheesy spinach scramble'), findsOneWidget);
+
+      await signIn(tester, 'b');
+      await openPlanner(tester);
+      expect(find.text('Add a meal'), findsNWidgets(7));
+      expect(find.text('Cheesy spinach scramble'), findsNothing);
+      await signIn(tester, 'a');
+      await openPlanner(tester);
+      expect(find.text('Cheesy spinach scramble'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'recipes and assistant use ingredients added by a shopping purchase',
+    (tester) async {
+      await save('a', 'Egg', 6, 'Pieces');
+      await save('a', 'Spinach', 100, 'Grams');
+      await save('a', 'Cheese', 100, 'Grams');
+      await mount(tester);
+      await signIn(tester, 'a');
+      await open(tester, 'Recipes');
+      final ready = find.widgetWithText(FilterChip, 'Ready to cook');
+      await tester.tap(ready);
+      await tester.pumpAndSettle();
+      expect(find.text('Cheesy spinach scramble'), findsNothing);
+
+      await open(tester, 'Shopping');
+      await tester.tap(_row('Milk'));
+      await tester.pumpAndSettle();
+      await open(tester, 'Recipes');
+      await tester.tap(ready);
+      await tester.pumpAndSettle();
+      expect(find.text('Cheesy spinach scramble'), findsOneWidget);
+
+      await tester.tap(find.text('Ask Pantry Assistant'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('What can I make with spinach?'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('You have all the listed ingredients'),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets('guests add checked items to the demo pantry', (tester) async {
     tester.view.physicalSize = const Size(800, 2000);
@@ -343,9 +686,9 @@ void main() {
     await open(tester, 'Shopping');
     await tester.tap(_row('Lemon'));
     await tester.pumpAndSettle();
-    expect(find.text('Pieces'), findsOneWidget);
-    await _chooseDateAndSave(tester);
+    expect(find.byType(ShoppingPage), findsOneWidget);
     expect(tester.widget<CheckboxListTile>(_row('Lemon')).value, isTrue);
+    expect(find.text('Added Lemon to your pantry.'), findsOneWidget);
     await open(tester, 'Pantry');
     expect(find.byTooltip('Mark Lemon as used'), findsOneWidget);
   });
@@ -357,4 +700,34 @@ void main() {
     expect(find.byType(PantryScreen), findsNothing);
     expect(find.byTooltip('Mark Tomato as used'), findsOneWidget);
   });
+
+  testWidgets(
+    'guest plans survive tab changes and stay out of a signed-in shell',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 2000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(const SmartPantryApp());
+      await openPlanner(tester);
+      await tester.tap(find.text('Add a meal').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Cheesy spinach scramble');
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(ListTile, 'Cheesy spinach scramble'),
+      );
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await open(tester, 'Home');
+      await openPlanner(tester);
+      expect(find.text('Cheesy spinach scramble'), findsOneWidget);
+
+      await mount(tester);
+      await signIn(tester, 'a');
+      await openPlanner(tester);
+      expect(find.text('Add a meal'), findsNWidgets(7));
+      expect(find.text('Cheesy spinach scramble'), findsNothing);
+    },
+  );
 }

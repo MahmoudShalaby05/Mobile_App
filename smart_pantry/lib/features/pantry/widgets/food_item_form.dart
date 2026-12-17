@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../../../models/food_item.dart';
-import '../../../models/shopping_item.dart';
 import '../food_item_validators.dart';
 import '../pantry_options.dart';
 
@@ -9,16 +8,11 @@ class FoodItemForm extends StatefulWidget {
   const FoodItemForm({
     required this.onSubmit,
     this.initial,
-    this.purchased,
     this.submitLabel = 'Save',
     super.key,
   });
 
   final FoodItem? initial;
-
-  /// Prefills name, quantity and unit for a new item bought from the shopping
-  /// list. Ignored when [initial] is set.
-  final ShoppingItem? purchased;
 
   /// Persists the item. Throw to signal failure: the form then re-enables so
   /// the user can retry. The caller is responsible for showing feedback.
@@ -45,9 +39,8 @@ class _FoodItemFormState extends State<FoodItemForm> {
   void initState() {
     super.initState();
     final initial = widget.initial;
-    final purchased = widget.purchased;
-    final quantity = initial?.quantity ?? purchased?.quantity;
-    _name = TextEditingController(text: initial?.name ?? purchased?.name ?? '');
+    final quantity = initial?.quantity;
+    _name = TextEditingController(text: initial?.name ?? '');
     _quantity = TextEditingController(
       // Keep every decimal: saving must not round the stored quantity.
       text: switch (quantity) {
@@ -57,11 +50,7 @@ class _FoodItemFormState extends State<FoodItemForm> {
       },
     );
     _notes = TextEditingController(text: initial?.notes ?? '');
-    _unit =
-        initial?.unit ??
-        (purchased == null
-            ? pantryUnits.first
-            : pantryUnitFor(purchased.unit));
+    _unit = initial?.unit ?? pantryUnits.first;
     _category = initial?.category ?? pantryCategories.first;
     _location = initial?.storageLocation ?? pantryStorageLocations.first;
     _expirationDate = initial?.expirationDate;
