@@ -49,10 +49,29 @@ class _Store extends MemoryPantryDocumentStore {
   bool failReads = false;
   Completer<List<PantryDocument>>? pendingRead;
 
+  /// Saves the next purchase but reports a failure, like an acknowledgement
+  /// lost to a network interruption.
+  bool loseNextAck = false;
+
   @override
   Future<String> add(String uid, Map<String, dynamic> data) async {
     if (failAdds) throw const PantryException('Pantry is offline.');
     return super.add(uid, data);
+  }
+
+  @override
+  Future<PantryDocument> createIfAbsent(
+    String uid,
+    String id,
+    Map<String, dynamic> data,
+  ) async {
+    if (failAdds) throw const PantryException('Pantry is offline.');
+    final stored = await super.createIfAbsent(uid, id, data);
+    if (loseNextAck) {
+      loseNextAck = false;
+      throw const PantryException('Pantry service is temporarily unavailable.');
+    }
+    return stored;
   }
 
   @override
@@ -91,19 +110,27 @@ class _ShoppingRepository extends Fake implements ShoppingRepository {
         listener.onCancel = changes.cancel;
       });
 
+  int _nextPurchase = 0;
+
+  // Mirrors ShoppingRepository.setPurchased: a new purchase ID per check-off,
+  // the stored one when already purchased, none once unchecked.
   @override
-  Future<void> setPurchased({
+  Future<String?> setPurchased({
     required String uid,
     required String itemId,
     required bool isPurchased,
     void Function()? requireActiveSession,
   }) async {
     if (failWrites) throw StateError('offline');
-    items = [
-      for (final item in items)
-        item.id == itemId ? item.copyWith(isPurchased: isPurchased) : item,
-    ];
+    final current = items.singleWhere((item) => item.id == itemId);
+    if (current.isPurchased == isPurchased) return current.purchaseId;
+    final updated = current.copyWith(
+      isPurchased: isPurchased,
+      purchaseId: isPurchased ? 'evt-${_nextPurchase++}' : null,
+    );
+    items = [for (final item in items) item.id == itemId ? updated : item];
     _changes.add(null);
+    return updated.purchaseId;
   }
 
   @override
@@ -397,6 +424,66 @@ void main() {
         'Milk was checked off but could not be added to your pantry',
       ),
       findsOneWidget,
+    );
+  });
+
+  testWidgets('a lost pantry acknowledgement retries without a duplicate', (
+    tester,
+  ) async {
+    store.loseNextAck = true;
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Shopping');
+    await tester.tap(_row('Milk'));
+    await tester.pumpAndSettle();
+
+    // The batch was saved, but the app was told the save failed.
+    expect(store.documentsFor('a').single.id, 'purchase_evt-0');
+    expect(
+      find.textContaining('could not be added to your pantry'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.widgetWithText(SnackBarAction, 'Retry'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Added Milk to your pantry'), findsOneWidget);
+    expect(store.documentsFor('a'), hasLength(1));
+
+    // Retrying again, e.g. from a stale message, still adds nothing.
+    final service = PantryService.fromStore(auth: auth, store: store);
+    await service.addPurchasedFoodItem(
+      testFoodItem(name: 'Milk'),
+      purchaseId: 'evt-0',
+    );
+    expect(store.documentsFor('a'), hasLength(1));
+  });
+
+  testWidgets('retry adds a purchase whose pantry save failed', (tester) async {
+    store.failAdds = true;
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Shopping');
+    await tester.tap(_row('Milk'));
+    await tester.pumpAndSettle();
+    expect(store.documentsFor('a'), isEmpty);
+
+    store.failAdds = false;
+    await tester.tap(find.widgetWithText(SnackBarAction, 'Retry'));
+    await tester.pumpAndSettle();
+    expect(store.documentsFor('a').single.id, 'purchase_evt-0');
+  });
+
+  testWidgets('buying the same item again adds a second batch', (tester) async {
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Shopping');
+    for (var tap = 0; tap < 3; tap++) {
+      await tester.tap(_row('Milk')); // check, uncheck, check
+      await tester.pumpAndSettle();
+    }
+    expect(
+      store.documentsFor('a').map((doc) => doc.id),
+      unorderedEquals(['purchase_evt-0', 'purchase_evt-1']),
     );
   });
 

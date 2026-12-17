@@ -84,18 +84,13 @@ void main() {
       });
     }
     test('preserves the original name and unit', () {
-  final item = ShoppingItem(
-    'item123',
-    '  Green  APPLE  ',
-    3.0,
-    'PCS',
-  );
+      final item = ShoppingItem('item123', '  Green  APPLE  ', 3.0, 'PCS');
 
-  final result = ShoppingItemFirestore.toFirestore(item);
+      final result = ShoppingItemFirestore.toFirestore(item);
 
-  expect(result['name'], '  Green  APPLE  ');
-  expect(result['unit'], 'PCS');
-});
+      expect(result['name'], '  Green  APPLE  ');
+      expect(result['unit'], 'PCS');
+    });
   });
 
   group('fromFirestore', () {
@@ -135,18 +130,15 @@ void main() {
       expect(item.isPurchased, isTrue);
     });
     test('preserves the original name and unit', () {
-  final data = validFirestoreData();
-  data['name'] = '  Green  APPLE  ';
-  data['unit'] = 'PCS';
+      final data = validFirestoreData();
+      data['name'] = '  Green  APPLE  ';
+      data['unit'] = 'PCS';
 
-  final item = ShoppingItemFirestore.fromFirestore(
-    'item123',
-    data,
-  );
+      final item = ShoppingItemFirestore.fromFirestore('item123', data);
 
-  expect(item.name, '  Green  APPLE  ');
-  expect(item.unit, 'PCS');
-});
+      expect(item.name, '  Green  APPLE  ');
+      expect(item.unit, 'PCS');
+    });
     test('ignores unknown additional fields', () {
       final data = validFirestoreData();
       data['extraField'] = 'extra value';
@@ -270,5 +262,76 @@ void main() {
         expect(restoredItem.isPurchased, originalItem.isPurchased);
       });
     }
+  });
+
+  group('purchaseId', () {
+    test('is written for a purchased item', () {
+      final item = ShoppingItem(
+        'milk',
+        'Milk',
+        1,
+        'L',
+        isPurchased: true,
+        purchaseId: 'evt-1',
+      );
+
+      expect(ShoppingItemFirestore.toFirestore(item)['purchaseId'], 'evt-1');
+    });
+
+    test('is not written for an item without one', () {
+      final item = ShoppingItem('milk', 'Milk', 1, 'L', isPurchased: true);
+
+      expect(
+        ShoppingItemFirestore.toFirestore(item).containsKey('purchaseId'),
+        isFalse,
+      );
+    });
+
+    test('is read for a purchased item', () {
+      final item = ShoppingItemFirestore.fromFirestore('milk', {
+        ...validFirestoreData(),
+        'isPurchased': true,
+        'purchaseId': 'evt-1',
+      });
+
+      expect(item.purchaseId, 'evt-1');
+    });
+
+    test('is ignored on an unpurchased item', () {
+      final item = ShoppingItemFirestore.fromFirestore('milk', {
+        ...validFirestoreData(),
+        'purchaseId': 'evt-1',
+      });
+
+      expect(item.purchaseId, isNull);
+    });
+
+    for (final value in [null, '', '  ', 'a/b', 42]) {
+      test('reads unusable value $value as absent', () {
+        final item = ShoppingItemFirestore.fromFirestore('milk', {
+          ...validFirestoreData(),
+          'isPurchased': true,
+          'purchaseId': value,
+        });
+
+        expect(item.isPurchased, isTrue);
+        expect(item.purchaseId, isNull);
+      });
+    }
+
+    test('is cleared when the item is unchecked', () {
+      const item = ShoppingItem(
+        'milk',
+        'Milk',
+        1,
+        'L',
+        isPurchased: true,
+        purchaseId: 'evt-1',
+      );
+
+      expect(item.toggle().purchaseId, isNull);
+      expect(item.copyWith(isPurchased: false).purchaseId, isNull);
+      expect(item.copyWith(name: 'Oat milk').purchaseId, 'evt-1');
+    });
   });
 }

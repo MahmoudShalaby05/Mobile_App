@@ -7,27 +7,42 @@ class ShoppingItemFirestore {
       'quantity': _validateQuantity(item.quantity),
       'unit': _validateString(item.unit, 'unit'),
       'isPurchased': item.isPurchased,
+      if (item.isPurchased && item.purchaseId != null)
+        'purchaseId': _validateString(item.purchaseId, 'purchase ID'),
     };
   }
-  
-/// Converts Firestore document data into a ShoppingItem.
-///
-/// The documentId must come from a Firestore document snapshot.
-/// Caller-supplied IDs must be validated by the repository
-/// before constructing Firestore document references.
+
+  /// Converts Firestore document data into a ShoppingItem.
+  ///
+  /// The documentId must come from a Firestore document snapshot.
+  /// Caller-supplied IDs must be validated by the repository
+  /// before constructing Firestore document references.
   static ShoppingItem fromFirestore(
     String documentId,
     Map<String, dynamic> data,
   ) {
     _validateDocumentId(documentId);
 
+    final isPurchased = _validatePurchaseState(data['isPurchased']);
+
     return ShoppingItem(
       documentId,
       _validateString(data['name'], 'name'),
       _validateQuantity(data['quantity']),
       _validateString(data['unit'], 'unit'),
-      isPurchased: _validatePurchaseState(data['isPurchased']),
+      isPurchased: isPurchased,
+      purchaseId: isPurchased ? _readPurchaseId(data['purchaseId']) : null,
     );
+  }
+
+  /// Items purchased before purchase IDs existed have none, so a missing or
+  /// unusable ID is read as absent rather than hiding the item.
+  static String? _readPurchaseId(dynamic value) {
+    if (value is! String || value.trim().isEmpty || value.contains('/')) {
+      return null;
+    }
+
+    return value;
   }
 
   static void _validateDocumentId(String documentId) {

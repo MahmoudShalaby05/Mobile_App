@@ -58,6 +58,22 @@ class MemoryPantryDocumentStore implements PantryDocumentStore {
   }
 
   @override
+  Future<PantryDocument> createIfAbsent(
+    String uid,
+    String id,
+    Map<String, dynamic> data,
+  ) async {
+    final items = _db.putIfAbsent(uid, () => {});
+    final existing = items[id];
+    if (existing != null) {
+      return PantryDocument(id: id, data: Map<String, dynamic>.from(existing));
+    }
+    items[id] = Map<String, dynamic>.from(data);
+    _emit(uid);
+    return PantryDocument(id: id, data: Map<String, dynamic>.from(data));
+  }
+
+  @override
   Future<void> delete(String uid, String id) async {
     _db[uid]?.remove(id);
     _emit(uid);
