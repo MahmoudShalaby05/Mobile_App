@@ -15,6 +15,7 @@ import 'features/expiration/use_first_page.dart';
 import 'features/pantry/pantry_page.dart';
 import 'features/pantry/providers/pantry_provider.dart';
 import 'features/pantry/purchase_to_pantry.dart';
+import 'features/pantry/screens/add_food_screen.dart';
 import 'features/pantry/screens/edit_food_screen.dart';
 import 'features/pantry/screens/pantry_screen.dart';
 import 'features/pantry/services/pantry_service.dart';
@@ -444,11 +445,17 @@ class _PantryShellState extends State<_PantryShell> {
           : RecipesFeature(onShoppingUpdated: () => _open(3));
     }
     if (widget.user == null) {
-      return _buildTab(
-        context,
-        _pantry,
-        _shopping.where((item) => !item.isPurchased).length,
-      );
+      if (_selected == 0) {
+        return _buildHome(
+          context,
+          _pantry,
+          _shopping.where((item) => !item.isPurchased).length,
+          AsyncData(
+            matchRecipes(starterRecipes, _pantry.map(_withRecipeUnit).toList()),
+          ),
+        );
+      }
+      return _buildTab(_pantry);
     }
     if (_selected == 1) return const PantryScreen();
     return Consumer(
@@ -463,7 +470,7 @@ class _PantryShellState extends State<_PantryShell> {
           ),
           data: (items) {
             // Only Home shows the shopping count.
-            if (_selected != 0) return _buildTab(context, items, 0);
+            if (_selected != 0) return _buildTab(items);
             return ref
                 .watch(shoppingUnpurchasedCountProvider)
                 .when(
@@ -474,7 +481,14 @@ class _PantryShellState extends State<_PantryShell> {
                   ),
                   data: (count) => count == null
                       ? const _DataStatus()
-                      : _buildTab(context, items, count),
+                      : _buildHome(
+                          context,
+                          items,
+                          count,
+                          ref.watch(recipeMatchesProvider),
+                          onRetryRecipes: () =>
+                              ref.invalidate(recipeMatchesProvider),
+                        ),
                 );
           },
         );
@@ -482,42 +496,77 @@ class _PantryShellState extends State<_PantryShell> {
     );
   }
 
-  Widget _buildTab(
+  Widget _buildHome(
     BuildContext context,
     List<FoodItem> pantry,
     int shoppingCount,
-  ) {
+    AsyncValue<List<RecipeMatch>> recommendations, {
+    VoidCallback? onRetryRecipes,
+  }) {
+    final user = widget.user;
     final urgent = pantry.where((item) => item.isExpiringSoon).toList()
       ..sort((a, b) => a.expirationDate.compareTo(b.expirationDate));
-    final recommendations = matchRecipes(
-      starterRecipes,
-      pantry.map(_withRecipeUnit).toList(),
-    );
+    final preview = recommendations
+        .when<({List<RecipeMatch> matches, Widget? status})>(
+          skipLoadingOnRefresh: false,
+          skipLoadingOnReload: false,
+          data: (matches) => (matches: matches.take(3).toList(), status: null),
+          loading: () => (
+            matches: const [],
+            status: const DashboardSectionStatus.loading(
+              message: 'Loading recipe recommendations…',
+            ),
+          ),
+          error: (_, _) => (
+            matches: const [],
+            status: DashboardSectionStatus.error(
+              message: 'Could not load recipe recommendations.',
+              onRetry: onRetryRecipes,
+            ),
+          ),
+        );
 
     void openRecipe(RecipeMatch match) => showRecipe(
       context,
       match.recipe,
-      widget.user == null ? _addMissing : _addMissingToSavedList,
-      sessionUid: widget.user?.uid,
-      guestPantry: widget.user == null ? _pantry : null,
+      user == null ? _addMissing : _addMissingToSavedList,
+      sessionUid: user?.uid,
+      guestPantry: user == null ? _pantry : null,
       onShoppingUpdated: () => _open(3),
     );
 
-    return switch (_selected) {
-      0 => _DashboardProfile(
-        user: widget.user,
-        auth: widget.auth,
-        builder: (displayName) => DashboardPage(
-          displayName: displayName,
-          isDemo: widget.user == null,
-          pantryCount: pantry.length,
-          urgent: urgent,
-          shoppingCount: shoppingCount,
-          recommendations: recommendations,
-          openRecipe: openRecipe,
-          open: _open,
-        ),
+    return _DashboardProfile(
+      user: user,
+      auth: widget.auth,
+      builder: (displayName) => DashboardPage(
+        displayName: displayName,
+        isDemo: user == null,
+        pantryCount: pantry.length,
+        urgent: urgent,
+        shoppingCount: shoppingCount,
+        recommendations: preview.matches,
+        recommendationStatus: preview.status,
+        openRecipe: openRecipe,
+        open: _open,
+        onAddFood: user == null
+            ? null
+            : () {
+                if (!context.mounted ||
+                    widget.auth?.currentUser?.uid != user.uid) {
+                  return;
+                }
+                Navigator.of(context).push(
+                  MaterialPageRoute<bool>(
+                    builder: (_) => const AddFoodScreen(),
+                  ),
+                );
+              },
       ),
+    );
+  }
+
+  Widget _buildTab(List<FoodItem> pantry) {
+    return switch (_selected) {
       1 => PantryPage(
         items: pantry,
         consume: (item) => setState(() => _pantry.remove(item)),
