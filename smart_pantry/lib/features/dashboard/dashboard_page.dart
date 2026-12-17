@@ -16,6 +16,8 @@ class DashboardPage extends StatelessWidget {
     this.displayName,
     this.isDemo = true,
     this.onAddFood,
+    this.pantryStatus,
+    this.shoppingStatus,
     this.recommendationStatus,
     super.key,
   });
@@ -23,9 +25,11 @@ class DashboardPage extends StatelessWidget {
   final String? displayName;
   final bool isDemo;
   final VoidCallback? onAddFood;
-  final int pantryCount;
+  final int? pantryCount;
+  final DashboardSectionStatus? pantryStatus;
   final List<FoodItem> urgent;
-  final int shoppingCount;
+  final int? shoppingCount;
+  final DashboardSectionStatus? shoppingStatus;
   final List<RecipeMatch> recommendations;
   final Widget? recommendationStatus;
   final ValueChanged<RecipeMatch> openRecipe;
@@ -78,8 +82,10 @@ class DashboardPage extends StatelessWidget {
         const SizedBox(height: 8),
         _DashboardStats(
           pantryCount: pantryCount,
+          pantryStatus: pantryStatus,
           expiringCount: urgent.length,
           shoppingCount: shoppingCount,
+          shoppingStatus: shoppingStatus,
           open: open,
         ),
         const SizedBox(height: 20),
@@ -90,18 +96,20 @@ class DashboardPage extends StatelessWidget {
               ? null
               : () => openRecipe(recommendations.first),
         ),
-        const SizedBox(height: 20),
-        _DashboardSectionHeading(
-          title: 'Use first',
-          action: 'View all',
-          onPressed: () => open(2),
-        ),
-        const SizedBox(height: 8),
-        if (urgent.isEmpty)
-          const DashboardSectionStatus.empty(
-            message: 'Nothing expires in the next three days.',
+        if (pantryCount != null) ...[
+          const SizedBox(height: 20),
+          _DashboardSectionHeading(
+            title: 'Use first',
+            action: 'View all',
+            onPressed: () => open(2),
           ),
-        for (final item in urgent.take(3)) _UseFirstPreview(item),
+          const SizedBox(height: 8),
+          if (urgent.isEmpty)
+            const DashboardSectionStatus.empty(
+              message: 'Nothing expires in the next three days.',
+            ),
+          for (final item in urgent.take(3)) _UseFirstPreview(item),
+        ],
         const SizedBox(height: 20),
         _DashboardSectionHeading(
           title: 'Cook from your pantry',
@@ -169,14 +177,18 @@ class _DashboardSectionHeading extends StatelessWidget {
 class _DashboardStats extends StatelessWidget {
   const _DashboardStats({
     required this.pantryCount,
+    required this.pantryStatus,
     required this.expiringCount,
     required this.shoppingCount,
+    required this.shoppingStatus,
     required this.open,
   });
 
-  final int pantryCount;
+  final int? pantryCount;
+  final DashboardSectionStatus? pantryStatus;
   final int expiringCount;
-  final int shoppingCount;
+  final int? shoppingCount;
+  final DashboardSectionStatus? shoppingStatus;
   final ValueChanged<int> open;
 
   @override
@@ -186,35 +198,41 @@ class _DashboardStats extends StatelessWidget {
       final textScale = MediaQuery.textScalerOf(context).scale(12) / 12;
       final stacked = constraints.maxWidth < 3 * 96 * textScale + 2 * gap;
       final cards = [
-        _StatCard(
-          count: pantryCount,
-          label: 'In pantry',
-          emptyLabel: 'Your pantry is empty.',
-          icon: Icons.kitchen_outlined,
-          background: lime,
-          foreground: pine,
-          stacked: stacked,
-          onTap: () => open(1),
-        ),
-        _StatCard(
-          count: expiringCount,
-          label: 'Expiring soon',
-          icon: Icons.schedule,
-          background: const Color(0xfff3e8d2),
-          foreground: const Color(0xff65451f),
-          stacked: stacked,
-          onTap: () => open(2),
-        ),
-        _StatCard(
-          count: shoppingCount,
-          label: 'To buy',
-          emptyLabel: 'Nothing left to buy.',
-          icon: Icons.shopping_basket_outlined,
-          background: const Color(0xffedf1e8),
-          foreground: pine,
-          stacked: stacked,
-          onTap: () => open(3),
-        ),
+        if (pantryCount case final count?) ...[
+          _StatCard(
+            count: count,
+            label: 'In pantry',
+            emptyLabel: 'Your pantry is empty.',
+            icon: Icons.kitchen_outlined,
+            background: lime,
+            foreground: pine,
+            stacked: stacked,
+            onTap: () => open(1),
+          ),
+          _StatCard(
+            count: expiringCount,
+            label: 'Expiring soon',
+            icon: Icons.schedule,
+            background: const Color(0xfff3e8d2),
+            foreground: const Color(0xff65451f),
+            stacked: stacked,
+            onTap: () => open(2),
+          ),
+        ] else
+          ?pantryStatus,
+        if (shoppingCount case final count?)
+          _StatCard(
+            count: count,
+            label: 'To buy',
+            emptyLabel: 'Nothing left to buy.',
+            icon: Icons.shopping_basket_outlined,
+            background: const Color(0xffedf1e8),
+            foreground: pine,
+            stacked: stacked,
+            onTap: () => open(3),
+          )
+        else
+          ?shoppingStatus,
       ];
 
       if (stacked) {

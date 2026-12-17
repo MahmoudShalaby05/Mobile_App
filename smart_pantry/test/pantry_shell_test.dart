@@ -271,16 +271,26 @@ void main() {
     );
   });
 
-  testWidgets('a load failure is shown and can be retried', (tester) async {
+  testWidgets('Home shows Pantry failure and retries without hiding Shopping', (
+    tester,
+  ) async {
     store.failing.add('a');
     await save('a', 'Egg', 6, 'Pieces');
     await mount(tester);
     await signIn(tester, 'a');
     expect(find.text('Pantry is offline.'), findsOneWidget);
-    expect(find.byType(DashboardPage), findsNothing);
+    final home = tester.widget<DashboardPage>(find.byType(DashboardPage));
+    expect(home.pantryCount, isNull);
+    expect(home.shoppingCount, 1);
+    expect(find.text('Your pantry is empty.'), findsNothing);
 
     store.failing.clear();
-    await tester.tap(find.text('Try again'));
+    await tester.tap(
+      find.descendant(
+        of: find.widgetWithText(DashboardSectionStatus, 'Pantry is offline.'),
+        matching: find.text('Retry'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(
       tester.widget<DashboardPage>(find.byType(DashboardPage)).pantryCount,
@@ -300,7 +310,10 @@ void main() {
 
     await signIn(tester, 'b');
     expect(find.text('Pantry is offline.'), findsOneWidget);
-    expect(find.byType(DashboardPage), findsNothing);
+    final home = tester.widget<DashboardPage>(find.byType(DashboardPage));
+    expect(home.pantryCount, isNull);
+    expect(home.urgent, isEmpty);
+    expect(home.recommendations, isEmpty);
     await open(tester, 'Pantry');
     expect(find.text('Pantry is offline.'), findsOneWidget);
     expect(find.text('Egg'), findsNothing);

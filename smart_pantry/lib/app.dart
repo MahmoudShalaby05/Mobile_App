@@ -222,6 +222,7 @@ class _PantryShellState extends State<_PantryShell> {
   final _pantry = demoPantry();
   final _shopping = [...demoShopping];
   final _guestMealPlanner = MemoryMealPlanRepository();
+  final _pendingPantryTransfers = <String>{};
   int _selected = 0;
   int _nextShoppingId = 0;
   int _nextPantryId = 0;
@@ -325,7 +326,7 @@ class _PantryShellState extends State<_PantryShell> {
     setState(() {
       _shopping[index] = currentItem.toggle();
     });
-    if (!currentItem.isPurchased) _addPurchasedToPantry(currentItem, _pantry);
+    if (!currentItem.isPurchased) _addPurchasedToPantry(currentItem);
 
     return null;
   }
@@ -339,15 +340,17 @@ class _PantryShellState extends State<_PantryShell> {
   // Adds a checked-off shopping item to the pantry without leaving the list.
   // Missing details are filled in by pantryItemForPurchase; the message offers
   // Edit so the user can correct them.
-  Future<void> _addPurchasedToPantry(
-    ShoppingItem item,
-    List<FoodItem> pantry,
-  ) async {
+  bool get _hasActiveAccount =>
+      mounted &&
+      widget.user != null &&
+      widget.auth?.currentUser?.uid == widget.user!.uid;
+
+  Future<void> _addPurchasedToPantry(ShoppingItem item) async {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
-    final food = pantryItemForPurchase(item, pantry: pantry);
 
     if (widget.user == null) {
+      final food = pantryItemForPurchase(item, pantry: _pantry);
       setState(
         () => _pantry.add(food.copyWith(id: 'purchased-${_nextPantryId++}')),
       );
@@ -357,12 +360,36 @@ class _PantryShellState extends State<_PantryShell> {
       return;
     }
 
+    if (!_hasActiveAccount) return;
     final providers = ProviderScope.containerOf(context, listen: false);
+    final pantryState = providers.read(pantryItemsProvider);
+    final pantry = pantryState.isLoading ? null : pantryState.asData?.value;
+    if (pantry == null) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            '${item.name} was checked off. Pantry is unavailable. '
+            'Add the item in Pantry when it is available.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (!_pendingPantryTransfers.add(item.id)) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'A Pantry save for ${item.name} is already in progress.',
+          ),
+        ),
+      );
+      return;
+    }
     try {
       final saved = await providers
           .read(pantryServiceProvider)
-          .addFoodItem(food);
-      if (!mounted) return;
+          .addFoodItem(pantryItemForPurchase(item, pantry: pantry));
+      if (!_hasActiveAccount) return;
       messenger.showSnackBar(
         SnackBar(
           content: Text(
@@ -372,7 +399,7 @@ class _PantryShellState extends State<_PantryShell> {
           action: SnackBarAction(
             label: 'Edit',
             onPressed: () {
-              if (!mounted) return;
+              if (!_hasActiveAccount) return;
               Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => EditFoodScreen(item: saved),
@@ -383,15 +410,15 @@ class _PantryShellState extends State<_PantryShell> {
         ),
       );
     } catch (error) {
-      if (!mounted) return;
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            '${item.name} was checked off but could not be added to your '
-            'pantry. ${pantryErrorMessage(error)}',
-          ),
-        ),
-      );
+      if (!_hasActiveAccount) return;
+      final message = error is PantryException && error.cause == null
+          ? '${item.name} was checked off but could not be added to your '
+                'pantry. ${pantryErrorMessage(error)}'
+          : '${item.name} was checked off. The Pantry save could not be '
+                'confirmed. Check Pantry before adding the item again.';
+      messenger.showSnackBar(SnackBar(content: Text(message)));
+    } finally {
+      _pendingPantryTransfers.remove(item.id);
     }
   }
 
@@ -448,8 +475,8 @@ class _PantryShellState extends State<_PantryShell> {
       if (_selected == 0) {
         return _buildHome(
           context,
-          _pantry,
-          _shopping.where((item) => !item.isPurchased).length,
+          AsyncData(_pantry),
+          AsyncData(_shopping.where((item) => !item.isPurchased).length),
           AsyncData(
             matchRecipes(starterRecipes, _pantry.map(_withRecipeUnit).toList()),
           ),
@@ -461,36 +488,39 @@ class _PantryShellState extends State<_PantryShell> {
     return Consumer(
       builder: (context, ref, _) {
         final pantry = ref.watch(pantryItemsProvider);
+        if (_selected == 0) {
+          return _buildHome(
+            context,
+            pantry,
+            ref.watch(shoppingUnpurchasedCountProvider),
+            ref.watch(recipeMatchesProvider),
+            onRetryPantry: () => ref.invalidate(pantryItemsProvider),
+            onRetryShopping: () {
+              final session = ref.read(shoppingSessionProvider).asData?.value;
+              if (session == null) {
+                ref.invalidate(shoppingSessionProvider);
+              } else {
+                ref.invalidate(shoppingItemsProvider(session));
+              }
+            },
+            onRetryRecipes: () {
+              if (ref.read(pantryItemsProvider).hasError) {
+                ref.invalidate(pantryItemsProvider);
+              } else {
+                ref.invalidate(recipeMatchesProvider);
+              }
+            },
+          );
+        }
         return pantry.when(
+          skipLoadingOnRefresh: false,
           skipLoadingOnReload: pantry.retrying,
           loading: () => const _DataStatus(),
           error: (error, _) => _DataStatus(
             error: pantryErrorMessage(error),
             onRetry: () => ref.invalidate(pantryItemsProvider),
           ),
-          data: (items) {
-            // Only Home shows the shopping count.
-            if (_selected != 0) return _buildTab(items);
-            return ref
-                .watch(shoppingUnpurchasedCountProvider)
-                .when(
-                  loading: () => const _DataStatus(),
-                  error: (_, _) => _DataStatus(
-                    error: 'Could not load your shopping list.',
-                    onRetry: () => ref.invalidate(shoppingItemsProvider),
-                  ),
-                  data: (count) => count == null
-                      ? const _DataStatus()
-                      : _buildHome(
-                          context,
-                          items,
-                          count,
-                          ref.watch(recipeMatchesProvider),
-                          onRetryRecipes: () =>
-                              ref.invalidate(recipeMatchesProvider),
-                        ),
-                );
-          },
+          data: _buildTab,
         );
       },
     );
@@ -498,14 +528,18 @@ class _PantryShellState extends State<_PantryShell> {
 
   Widget _buildHome(
     BuildContext context,
-    List<FoodItem> pantry,
-    int shoppingCount,
+    AsyncValue<List<FoodItem>> pantry,
+    AsyncValue<int?> shopping,
     AsyncValue<List<RecipeMatch>> recommendations, {
+    VoidCallback? onRetryPantry,
+    VoidCallback? onRetryShopping,
     VoidCallback? onRetryRecipes,
   }) {
     final user = widget.user;
-    final urgent = pantry.where((item) => item.isExpiringSoon).toList()
-      ..sort((a, b) => a.expirationDate.compareTo(b.expirationDate));
+    final items = pantry.isLoading ? null : pantry.asData?.value;
+    final shoppingCount = shopping.isLoading ? null : shopping.asData?.value;
+    final urgent = items?.where((item) => item.isExpiringSoon).toList()
+      ?..sort((a, b) => a.expirationDate.compareTo(b.expirationDate));
     final preview = recommendations
         .when<({List<RecipeMatch> matches, Widget? status})>(
           skipLoadingOnRefresh: false,
@@ -541,9 +575,29 @@ class _PantryShellState extends State<_PantryShell> {
       builder: (displayName) => DashboardPage(
         displayName: displayName,
         isDemo: user == null,
-        pantryCount: pantry.length,
-        urgent: urgent,
+        pantryCount: items?.length,
+        pantryStatus: items != null
+            ? null
+            : pantry.hasError && (!pantry.isLoading || pantry.retrying)
+            ? DashboardSectionStatus.error(
+                message: pantryErrorMessage(pantry.error!),
+                onRetry: onRetryPantry,
+              )
+            : const DashboardSectionStatus.loading(
+                message: 'Loading your pantry…',
+              ),
+        urgent: urgent ?? const [],
         shoppingCount: shoppingCount,
+        shoppingStatus: shoppingCount != null
+            ? null
+            : shopping.hasError && !shopping.isLoading
+            ? DashboardSectionStatus.error(
+                message: 'Could not load your shopping count.',
+                onRetry: onRetryShopping,
+              )
+            : const DashboardSectionStatus.loading(
+                message: 'Loading your shopping count…',
+              ),
         recommendations: preview.matches,
         recommendationStatus: preview.status,
         openRecipe: openRecipe,
@@ -574,7 +628,7 @@ class _PantryShellState extends State<_PantryShell> {
       2 => UseFirstPage(items: pantry),
       3 when widget.user != null => ShoppingFirestorePage(
         pantry: pantry,
-        onPurchased: (item) => _addPurchasedToPantry(item, pantry),
+        onPurchased: _addPurchasedToPantry,
       ),
       3 => ShoppingPage(
         items: _shopping,
