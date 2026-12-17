@@ -253,19 +253,22 @@ class ShoppingMutationController {
     });
   }
 
-  /// Sets the explicit purchase state of a shopping item.
-  Future<void> setPurchased({
+  /// Sets the explicit purchase state of a shopping item and returns its
+  /// purchase ID afterwards (null once unchecked).
+  Future<String?> setPurchased({
     required String itemId,
     required bool isPurchased,
-  }) {
-    return _runMutation(() {
-      return _repository.setPurchased(
+  }) async {
+    String? purchaseId;
+    await _runMutation(() async {
+      purchaseId = await _repository.setPurchased(
         uid: _session.uid,
         itemId: itemId,
         isPurchased: isPurchased,
         requireActiveSession: _requireActiveSession,
       );
     });
+    return purchaseId;
   }
 
   /// Adds missing recipe ingredients to the authenticated

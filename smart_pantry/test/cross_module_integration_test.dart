@@ -42,19 +42,38 @@ class _PantryStore extends MemoryPantryDocumentStore {
   Completer<void>? pendingWrite;
   bool loseAcknowledgement = false;
 
-  @override
-  Future<String> add(String uid, Map<String, dynamic> data) async {
+  Future<T> _write<T>(Future<T> Function() save) async {
     writes++;
     await pendingWrite?.future;
-    final id = await super.add(uid, data);
+    final stored = await save();
     if (loseAcknowledgement) {
       throw PantryException('Response lost.', cause: StateError('offline'));
     }
-    return id;
+    return stored;
   }
+
+  @override
+  Future<String> add(String uid, Map<String, dynamic> data) =>
+      _write(() => super.add(uid, data));
+
+  @override
+  Future<PantryDocument> createIfAbsent(
+    String uid,
+    String id,
+    Map<String, dynamic> data,
+  ) => _write(() => super.createIfAbsent(uid, id, data));
 }
 
 const _milk = ShoppingItem('milk', 'Milk', 2, 'L');
+const _purchaseId = 'milk-event';
+const _purchasedMilk = ShoppingItem(
+  'milk',
+  'Milk',
+  2,
+  'L',
+  isPurchased: true,
+  purchaseId: _purchaseId,
+);
 
 ShoppingListSnapshot _shoppingSnapshot(List<ShoppingItem> items) =>
     ShoppingListSnapshot(
@@ -184,11 +203,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    afterCheckOff(_milk);
+    afterCheckOff(_purchasedMilk);
     await tester.pumpAndSettle();
     final added = pantry
         .documentsFor('a')
         .singleWhere((document) => document.id != 'new-batch');
+    expect(added.id, PantryService.purchaseDocumentId(_purchaseId));
     expect(added.data['category'], 'Dairy');
     expect(added.data['location'], 'Freezer');
   });
@@ -209,7 +229,7 @@ void main() {
     updates.addError(const PantryException('Pantry is offline.'));
     await tester.pumpAndSettle();
 
-    afterCheckOff(_milk);
+    afterCheckOff(_purchasedMilk);
     await tester.pumpAndSettle();
     expect(pantry.writes, 0);
     expect(
@@ -221,6 +241,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ShoppingFirestorePage), findsOneWidget);
     expect(pantry.writes, 0);
+    await tester.tap(find.widgetWithText(SnackBarAction, 'Retry'));
+    await tester.pumpAndSettle();
+    expect(pantry.documentsFor('a').single.id, 'purchase_milk-event');
   });
 
   testWidgets('a duplicate callback cannot overlap a pending Pantry save', (
@@ -230,8 +253,8 @@ void main() {
     final afterCheckOff = await purchaseCallback(tester);
     pantry.pendingWrite = Completer<void>();
 
-    afterCheckOff(_milk);
-    afterCheckOff(_milk);
+    afterCheckOff(_purchasedMilk);
+    afterCheckOff(_purchasedMilk);
     expect(pantry.writes, 1);
     pantry.pendingWrite!.complete();
     await tester.pumpAndSettle();
@@ -254,6 +277,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('Added Milk to your pantry'), findsNothing);
+      expect(find.widgetWithText(SnackBarAction, 'Retry'), findsNothing);
     },
   );
 
@@ -264,10 +288,51 @@ void main() {
     final afterCheckOff = await purchaseCallback(tester);
     // Firebase can change the current account before Navigator rebuilds.
     auth.user = _User('b');
-    afterCheckOff(_milk);
+    afterCheckOff(_purchasedMilk);
 
     expect(pantry.writes, 0);
     expect(pantry.documentsFor('a'), isEmpty);
+    expect(pantry.documentsFor('b'), isEmpty);
+  });
+
+  testWidgets('an old Retry action cannot save under a new Firebase UID', (
+    tester,
+  ) async {
+    pantry.loseAcknowledgement = true;
+    await mount(tester);
+    final afterCheckOff = await purchaseCallback(tester);
+    afterCheckOff(_purchasedMilk);
+    await tester.pumpAndSettle();
+
+    final retry = tester.widget<SnackBarAction>(
+      find.widgetWithText(SnackBarAction, 'Retry'),
+    );
+    expect(pantry.documentsFor('a').single.id, 'purchase_milk-event');
+    // Simulate the gap between Firebase changing UID and the shell rebuilding.
+    auth.user = _User('b');
+    retry.onPressed();
+    await tester.pumpAndSettle();
+
+    expect(pantry.writes, 1);
+    expect(pantry.documentsFor('b'), isEmpty);
+  });
+
+  testWidgets('an old Edit action cannot open in a new Firebase account', (
+    tester,
+  ) async {
+    await mount(tester);
+    final afterCheckOff = await purchaseCallback(tester);
+    afterCheckOff(_purchasedMilk);
+    await tester.pumpAndSettle();
+
+    final edit = tester.widget<SnackBarAction>(
+      find.widgetWithText(SnackBarAction, 'Edit'),
+    );
+    auth.user = _User('b');
+    edit.onPressed();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(EditFoodScreen), findsNothing);
     expect(pantry.documentsFor('b'), isEmpty);
   });
 
@@ -277,7 +342,7 @@ void main() {
     await mount(tester);
     final afterCheckOff = await purchaseCallback(tester);
     pantry.pendingWrite = Completer<void>();
-    afterCheckOff(_milk);
+    afterCheckOff(_purchasedMilk);
     expect(pantry.writes, 1);
 
     await openHome(tester);

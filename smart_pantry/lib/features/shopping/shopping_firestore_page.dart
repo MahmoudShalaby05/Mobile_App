@@ -18,7 +18,8 @@ class ShoppingFirestorePage extends ConsumerWidget {
 
   final List<FoodItem> pantry;
 
-  /// Called after an item was successfully checked off.
+  /// Called after an item was successfully checked off, with the item as
+  /// purchased, carrying its [ShoppingItem.purchaseId].
   final ValueChanged<ShoppingItem>? onPurchased;
 
   @override
@@ -177,11 +178,17 @@ class _AuthenticatedShoppingPage extends ConsumerWidget {
 
               toggle: (item) {
                 return _handleDuplicate(() async {
-                  await controller.setPurchased(
+                  final purchaseId = await controller.setPurchased(
                     itemId: item.id,
                     isPurchased: !item.isPurchased,
                   );
-                  if (!item.isPurchased) onPurchased?.call(item);
+                  if (!item.isPurchased) {
+                    // The purchase ID lets Pantry add this purchase once,
+                    // however often the transfer is retried.
+                    onPurchased?.call(
+                      item.copyWith(isPurchased: true, purchaseId: purchaseId),
+                    );
+                  }
                 });
               },
 
