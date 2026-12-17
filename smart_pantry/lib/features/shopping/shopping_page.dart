@@ -6,6 +6,7 @@ import '../../models/food_item.dart';
 import '../../models/shopping_item.dart';
 import '../../widgets/pantry_widgets.dart';
 import 'add_shopping_item_dialog.dart';
+import 'shopping_stock.dart';
 
 typedef ShoppingAddCallback = FutureOr<ShoppingItem?> Function(
   String name,
@@ -16,17 +17,43 @@ typedef ShoppingAddCallback = FutureOr<ShoppingItem?> Function(
 class ShoppingPage extends StatefulWidget {
   const ShoppingPage({
     required this.items,
-    required this.pantry,
+    required List<FoodItem> pantry,
     required this.toggle,
     required this.onAddItem,
     required this.onEditItem,
     required this.onDeleteItem,
     this.createAddCallback,
     super.key,
-  });
+  }) : _legacyPantry = pantry,
+       _stock = null;
+
+  const ShoppingPage.withStock({
+    required this.items,
+    required ShoppingStock this._stock,
+    required this.toggle,
+    required this.onAddItem,
+    required this.onEditItem,
+    required this.onDeleteItem,
+    this.createAddCallback,
+    super.key,
+  }) : _legacyPantry = null;
 
   final List<ShoppingItem> items;
-  final List<FoodItem> pantry;
+
+  final List<FoodItem>? _legacyPantry;
+  final ShoppingStock? _stock;
+
+  ShoppingStock get stock => _stock ?? ShoppingStock.known(_legacyPantry!);
+
+  List<FoodItem> get pantry {
+    final currentStock = _stock;
+
+    if (currentStock is ShoppingStockKnown) {
+      return currentStock.pantry;
+    }
+
+    return _legacyPantry ?? const <FoodItem>[];
+  }
 
   final FutureOr<ShoppingItem?> Function(ShoppingItem item) toggle;
 
@@ -265,31 +292,31 @@ class _ShoppingPageState extends State<ShoppingPage> {
     );
   }
 
-  String _details(ShoppingItem item) {
-    final stock = widget.pantry
-        .where(
-          (food) =>
-              food.daysRemaining >= 0 &&
-              normalizeName(food.name) == normalizeName(item.name) &&
-              normalizeShoppingUnit(food.unit) ==
-                  normalizeShoppingUnit(item.unit),
-        )
-        .fold(0.0, (total, food) => total + food.quantity);
-
-    final requested = '${quantityLabel(item.quantity)} ${item.unit}';
-
-    return stock > 0
-        ? '$requested · ${quantityLabel(stock)} '
-              '${item.unit} in pantry'
-        : requested;
-  }
-
   @override
   Widget build(BuildContext context) {
+    final stock = widget.stock;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const PageHeading('Shopping list', 'Check off groceries as you shop.'),
+
+        if (stock is ShoppingStockLoading) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Checking pantry stock…',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+
+        if (stock is ShoppingStockUnavailable) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Pantry stock is unavailable. '
+            'You can still manage your shopping list.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
 
         const SizedBox(height: 12),
 
@@ -315,7 +342,9 @@ class _ShoppingPageState extends State<ShoppingPage> {
                     value: item.isPurchased,
                     onChanged: _isBusy ? null : (_) => _toggleItem(item),
                     title: Text(item.name),
-                    subtitle: Text(_details(item)),
+                    subtitle: Text(
+                      shoppingItemDetails(item: item, stock: stock),
+                    ),
                   ),
                 ),
 

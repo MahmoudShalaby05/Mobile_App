@@ -8,15 +8,36 @@ import '../../providers/shopping_providers.dart';
 import '../../widgets/pantry_widgets.dart';
 import 'shopping_page.dart';
 import 'shopping_repository.dart';
+import 'shopping_stock.dart';
 
 class ShoppingFirestorePage extends ConsumerWidget {
   const ShoppingFirestorePage({
-    required this.pantry,
+    required List<FoodItem> pantry,
     this.onPurchased,
     super.key,
-  });
+  }) : _legacyPantry = pantry,
+       _stock = null;
 
-  final List<FoodItem> pantry;
+  const ShoppingFirestorePage.withStock({
+    required ShoppingStock this._stock,
+    this.onPurchased,
+    super.key,
+  }) : _legacyPantry = null;
+
+  final List<FoodItem>? _legacyPantry;
+  final ShoppingStock? _stock;
+
+  ShoppingStock get stock => _stock ?? ShoppingStock.known(_legacyPantry!);
+
+  List<FoodItem> get pantry {
+    final currentStock = _stock;
+
+    if (currentStock is ShoppingStockKnown) {
+      return currentStock.pantry;
+    }
+
+    return _legacyPantry ?? const <FoodItem>[];
+  }
 
   /// Called after an item was successfully checked off, with the item as
   /// purchased, carrying its [ShoppingItem.purchaseId].
@@ -55,7 +76,7 @@ class ShoppingFirestorePage extends ConsumerWidget {
         return _AuthenticatedShoppingPage(
           key: ObjectKey(session),
           session: session,
-          pantry: pantry,
+          stock: stock,
           onPurchased: onPurchased,
         );
       },
@@ -66,13 +87,13 @@ class ShoppingFirestorePage extends ConsumerWidget {
 class _AuthenticatedShoppingPage extends ConsumerWidget {
   const _AuthenticatedShoppingPage({
     required this.session,
-    required this.pantry,
+    required this.stock,
     this.onPurchased,
     super.key,
   });
 
   final ShoppingSession session;
-  final List<FoodItem> pantry;
+  final ShoppingStock stock;
   final ValueChanged<ShoppingItem>? onPurchased;
 
   Future<ShoppingItem?> _handleDuplicate(
@@ -152,9 +173,9 @@ class _AuthenticatedShoppingPage extends ConsumerWidget {
               const SizedBox(height: 12),
             ],
 
-            ShoppingPage(
+            ShoppingPage.withStock(
               items: snapshot.items,
-              pantry: pantry,
+              stock: stock,
 
               onAddItem: (name, quantity, unit) {
                 return _createAddCallback(controller)(name, quantity, unit);
@@ -182,6 +203,7 @@ class _AuthenticatedShoppingPage extends ConsumerWidget {
                     itemId: item.id,
                     isPurchased: !item.isPurchased,
                   );
+
                   if (!item.isPurchased) {
                     // The purchase ID lets Pantry add this purchase once,
                     // however often the transfer is retried.
