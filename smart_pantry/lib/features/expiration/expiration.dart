@@ -7,7 +7,9 @@
 /// - [expirationProvider] → `AsyncValue<List<ExpirationEntry>>`, the pantry
 ///   with status, soonest to expire first
 /// - [expirationReminderSyncProvider] → `AsyncValue<ReminderSyncResult>`;
-///   watch it for the whole signed-in session to keep reminders in sync
+///   `app.dart` listens to it for the whole session to keep reminders in sync
+/// - [calendarDayProvider] → `DateTime`, today's date; changes at midnight and
+///   on resume
 /// - [expirationClockProvider], [reminderSchedulerProvider],
 ///   [remindersSupportedProvider], [expirationReminderServiceProvider]:
 ///   infrastructure, overridable in tests
@@ -19,17 +21,10 @@
 ///   error and empty states
 /// - `ExpirationItemCard`, `ExpirationStatusBadge`, `ExpirationSummary`
 ///
-/// Usage in the app shell:
+/// Counting items that need attention elsewhere:
 /// ```dart
-/// // Once, in a widget mounted for the whole signed-in session:
-/// ref.watch(expirationReminderSyncProvider);
-///
-/// // Use First tab:
-/// const UseFirstScreen();
-///
-/// // Counting urgent items elsewhere:
-/// final urgent = ref.watch(expirationProvider).value
-///     ?.where((e) => e.status != ExpirationStatus.fresh)
+/// final count = ref.watch(expirationProvider).value
+///     ?.where((entry) => entry.needsAttention)
 ///     .length;
 /// ```
 library;

@@ -5,11 +5,11 @@ import '../../../theme/pantry_theme.dart';
 import '../providers/expiration_provider.dart';
 import '../services/notification_service.dart';
 
-/// Keeps expiration reminders in sync while shown, and asks the user to allow
-/// notifications when they are blocked.
+/// Asks the user to allow notifications when they are blocked, and shows
+/// nothing otherwise.
 ///
-/// Shows nothing unless notifications are blocked. Returning to the app (for
-/// example from the system settings) re-checks the permission.
+/// Returning to the app (for example from the system settings) re-checks the
+/// permission, see [expirationReminderSyncProvider].
 class ReminderStatusBanner extends ConsumerStatefulWidget {
   const ReminderStatusBanner({super.key});
 
@@ -19,26 +19,10 @@ class ReminderStatusBanner extends ConsumerStatefulWidget {
 }
 
 class _ReminderStatusBannerState extends ConsumerState<ReminderStatusBanner> {
-  late final AppLifecycleListener _lifecycle;
-
   /// Set after the prompt was shown and notifications stayed blocked. Android
   /// stops showing the prompt after repeated denials, so offer the settings.
   bool _offerSettings = false;
   bool _busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _lifecycle = AppLifecycleListener(
-      onResume: () => ref.invalidate(expirationReminderSyncProvider),
-    );
-  }
-
-  @override
-  void dispose() {
-    _lifecycle.dispose();
-    super.dispose();
-  }
 
   Future<void> _allow() async {
     setState(() => _busy = true);

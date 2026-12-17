@@ -79,6 +79,21 @@ void main() {
     expect(expirationStatusFor(-1), ExpirationStatus.expired);
   });
 
+  test('matches the shared FoodItem rules used by Home and Pantry', () {
+    final now = DateTime.now();
+    for (var days = -5; days <= 8; days++) {
+      final food = item('x', DateTime(now.year, now.month, now.day + days, 23));
+      final entry = ExpirationEntry.of(food, now);
+      expect(entry.daysRemaining, food.daysRemaining);
+      // Home's "Expiring soon" leaves out expired items; Use First adds them.
+      expect(
+        food.isExpiringSoon,
+        entry.needsAttention && entry.status != ExpirationStatus.expired,
+      );
+      expect(entry.needsAttention, days <= 3);
+    }
+  });
+
   group('Use First ordering', () {
     test('sorts by nearest expiration with expired items first', () {
       final entries = useFirstEntries([

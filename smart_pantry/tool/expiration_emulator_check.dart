@@ -1,5 +1,9 @@
 // Device check for expiration monitoring, Use First and reminders.
 //
+// Runs the real app shell (SmartPantryApp) and changes the pantry underneath
+// it. Nothing here starts the reminder sync, and Use First is never opened, so
+// the reminder checks prove that the app shell keeps reminders in sync.
+//
 // Runs on an Android emulator against the Firebase Emulator Suite (demo
 // project, never production) with the real Firestore rules and the real
 // Android notification scheduler. From smart_pantry:
@@ -23,10 +27,10 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:smart_pantry/app.dart';
 import 'package:smart_pantry/features/expiration/expiration.dart';
 import 'package:smart_pantry/features/pantry/pantry.dart';
 import 'package:smart_pantry/providers/firebase_providers.dart';
-import 'package:smart_pantry/theme/pantry_theme.dart';
 
 const _expectDenied = bool.fromEnvironment('EXPECT_PERMISSION_DENIED');
 
@@ -46,14 +50,10 @@ class _CheckApp extends StatefulWidget {
 }
 
 class _CheckAppState extends State<_CheckApp> {
-  final _log = <String>[];
   ProviderContainer? _container;
   var _failures = 0;
 
-  void log(String message) {
-    debugPrint('[expiration-check] $message');
-    if (mounted) setState(() => _log.add(message));
-  }
+  void log(String message) => debugPrint('[expiration-check] $message');
 
   void check(bool condition, String description) {
     if (condition) {
@@ -117,7 +117,7 @@ class _CheckAppState extends State<_CheckApp> {
     );
     _container = container;
     container.listen(expirationProvider, (_, _) {});
-    container.listen(expirationReminderSyncProvider, (_, _) {});
+    if (mounted) setState(() {});
 
     final run = Random().nextInt(1 << 30);
     final userA = await auth.createUserWithEmailAndPassword(
@@ -125,7 +125,7 @@ class _CheckAppState extends State<_CheckApp> {
       password: 'Password1!',
     );
     final uidA = userA.user!.uid;
-    log('Signed in user A ($uidA)');
+    log('Signed in user A ($uidA), app shell on Home');
 
     final service = container.read(pantryServiceProvider);
     final today = DateTime.now();
@@ -165,7 +165,6 @@ class _CheckAppState extends State<_CheckApp> {
         (await scheduler.pendingReminders()).isEmpty,
         'nothing is scheduled while notifications are blocked',
       );
-      _showScreen(container);
       return;
     }
 
@@ -298,13 +297,6 @@ class _CheckAppState extends State<_CheckApp> {
       ),
     );
     log('Scheduled "$deliveryCheckTitle" for $deliverAt');
-
-    _showScreen(container);
-  }
-
-  void _showScreen(ProviderContainer container) {
-    if (!mounted) return;
-    setState(() {});
   }
 
   Future<ReminderSyncResult?> _waitForSync(
@@ -336,23 +328,10 @@ class _CheckAppState extends State<_CheckApp> {
   @override
   Widget build(BuildContext context) {
     final container = _container;
-    final done = _log.any((line) => line.startsWith('ALL') || line.startsWith('CHECKS'));
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: pantryTheme(),
-      home: Scaffold(
-        body: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: done && container != null
-                ? UncontrolledProviderScope(
-                    container: container,
-                    child: const UseFirstScreen(),
-                  )
-                : Text(_log.join('\n')),
-          ),
-        ),
-      ),
+    if (container == null) return const ColoredBox(color: Color(0xffffffff));
+    return UncontrolledProviderScope(
+      container: container,
+      child: const SmartPantryApp(authenticationEnabled: true),
     );
   }
 }
