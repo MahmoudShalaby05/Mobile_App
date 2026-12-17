@@ -297,22 +297,26 @@ class ShoppingMutationController {
 
 /// Provides a mutation controller for a particular session.
 ///
-/// The controller must remain active throughout an operation.
+/// Controller construction must not throw merely because authentication
+/// changes while an old session is being torn down.
+///
+/// Every mutation still validates the active session before and after
+/// asynchronous work. Disposed controllers cannot perform new mutations.
 final shoppingMutationControllerProvider = Provider.autoDispose
     .family<ShoppingMutationController, ShoppingSession>((ref, session) {
-      final currentSession = ref.watch(shoppingSessionProvider);
-
-      if (!_isShoppingSessionActive(currentSession, session)) {
-        throw const ShoppingSessionInactiveException();
-      }
-
       final repository = ref.watch(shoppingRepositoryProvider);
+
+      var disposed = false;
+
+      ref.onDispose(() {
+        disposed = true;
+      });
 
       return ShoppingMutationController(
         repository: repository,
         session: session,
         isSessionActive: () {
-          if (!ref.mounted) {
+          if (disposed || !ref.mounted) {
             return false;
           }
 

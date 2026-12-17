@@ -51,6 +51,36 @@ class _TestShoppingStream {
 /// can verify subscription isolation, cancellation and recovery.
 class _TestShoppingRepository extends Fake implements ShoppingRepository {
   final List<_TestShoppingStream> subscriptions = [];
+  final List<String> allocatedItemUids = [];
+  final List<String> addedItemUids = [];
+
+  Completer<void>? pendingAdd;
+
+  @override
+  String allocateItemId(String uid) {
+    allocatedItemUids.add(uid);
+    return 'test-item-${allocatedItemUids.length}';
+  }
+
+  @override
+  Future<void> addItem({
+    required String uid,
+    required String itemId,
+    required String name,
+    required double quantity,
+    required String unit,
+    void Function()? requireActiveSession,
+  }) async {
+    requireActiveSession?.call();
+
+    addedItemUids.add(uid);
+
+    final pending = pendingAdd;
+
+    if (pending != null) {
+      await pending.future;
+    }
+  }
 
   @override
   Stream<ShoppingListSnapshot> watchItems(String uid) {
@@ -758,6 +788,255 @@ void main() {
       expect(repository.subscriptions, hasLength(1));
 
       expect(container.read(shoppingItemsProvider(session)).hasError, isTrue);
+    });
+  });
+
+  group('shoppingMutationControllerProvider', () {
+    late StreamController<User?> authController;
+    late ProviderContainer container;
+    late _TestShoppingRepository repository;
+
+    setUp(() {
+      authController = StreamController<User?>();
+      repository = _TestShoppingRepository();
+
+      container = ProviderContainer(
+        overrides: [
+          authStateProvider.overrideWith((ref) => authController.stream),
+          shoppingRepositoryProvider.overrideWithValue(repository),
+        ],
+        retry: (_, _) => null,
+      );
+
+      container.listen(
+        shoppingSessionProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+    });
+
+    tearDown(() async {
+      container.dispose();
+      await authController.close();
+      await repository.dispose();
+    });
+
+    Future<void> emitAuthState(User? user) async {
+      authController.add(user);
+
+      await Future<void>.delayed(Duration.zero);
+      await container.pump();
+    }
+
+    Future<ShoppingSession> signIn([String uid = 'user-a']) async {
+      await emitAuthState(_TestUser(uid));
+
+      return container.read(shoppingSessionProvider).requireValue!;
+    }
+
+    ProviderSubscription<ShoppingMutationController> watchController(
+      ShoppingSession session,
+    ) {
+      return container.listen(
+        shoppingMutationControllerProvider(session),
+        (_, _) {},
+        fireImmediately: true,
+      );
+    }
+
+    test('logout while controller is subscribed does not throw', () async {
+      final session = await signIn();
+      final subscription = watchController(session);
+
+      final controller = subscription.read();
+
+      expect(controller.allocateItemId(), 'test-item-1');
+
+      await emitAuthState(null);
+
+      expect(container.read(shoppingSessionProvider).requireValue, isNull);
+
+      expect(subscription.read(), same(controller));
+
+      expect(
+        () => controller.allocateItemId(),
+        throwsA(isA<ShoppingSessionInactiveException>()),
+      );
+
+      expect(repository.allocatedItemUids, ['user-a']);
+
+      subscription.close();
+    });
+
+    test('account switching preserves controller UID isolation', () async {
+      final firstSession = await signIn('user-a');
+
+      final firstSubscription = watchController(firstSession);
+
+      final firstController = firstSubscription.read();
+
+      final secondSession = await signIn('user-b');
+
+      final secondSubscription = watchController(secondSession);
+
+      final secondController = secondSubscription.read();
+
+      expect(firstSubscription.read(), same(firstController));
+
+      await expectLater(
+        firstController.addItem(
+          itemId: 'old-item',
+          name: 'Milk',
+          quantity: 1,
+          unit: 'L',
+        ),
+        throwsA(isA<ShoppingSessionInactiveException>()),
+      );
+
+      expect(repository.addedItemUids, isEmpty);
+
+      await secondController.addItem(
+        itemId: 'new-item',
+        name: 'Rice',
+        quantity: 500,
+        unit: 'g',
+      );
+
+      expect(repository.addedItemUids, ['user-b']);
+
+      firstSubscription.close();
+      secondSubscription.close();
+    });
+
+    test(
+      'inactive controller rejects mutations before repository access',
+      () async {
+        await signIn();
+
+        final inactiveSession = ShoppingSession(uid: 'user-a');
+
+        final subscription = watchController(inactiveSession);
+
+        final controller = subscription.read();
+
+        expect(
+          () => controller.allocateItemId(),
+          throwsA(isA<ShoppingSessionInactiveException>()),
+        );
+
+        await expectLater(
+          controller.addItem(
+            itemId: 'inactive-item',
+            name: 'Milk',
+            quantity: 1,
+            unit: 'L',
+          ),
+          throwsA(isA<ShoppingSessionInactiveException>()),
+        );
+
+        expect(repository.allocatedItemUids, isEmpty);
+
+        expect(repository.addedItemUids, isEmpty);
+
+        subscription.close();
+      },
+    );
+
+    test('disposed controller cannot be reused', () async {
+      final session = await signIn();
+
+      final subscription = watchController(session);
+
+      final oldController = subscription.read();
+
+      subscription.close();
+
+      await container.pump();
+
+      final newSubscription = watchController(session);
+
+      final newController = newSubscription.read();
+
+      expect(identical(oldController, newController), isFalse);
+
+      expect(
+        () => oldController.allocateItemId(),
+        throwsA(isA<ShoppingSessionInactiveException>()),
+      );
+
+      expect(newController.allocateItemId(), 'test-item-1');
+
+      expect(repository.allocatedItemUids, ['user-a']);
+
+      newSubscription.close();
+    });
+
+    test('same UID re-login rejects the previous controller', () async {
+      final firstSession = await signIn('user-a');
+
+      final firstSubscription = watchController(firstSession);
+
+      final firstController = firstSubscription.read();
+
+      await emitAuthState(null);
+
+      final secondSession = await signIn('user-a');
+
+      final secondSubscription = watchController(secondSession);
+
+      final secondController = secondSubscription.read();
+
+      expect(firstSession.uid, secondSession.uid);
+
+      expect(identical(firstSession, secondSession), isFalse);
+
+      expect(
+        () => firstController.allocateItemId(),
+        throwsA(isA<ShoppingSessionInactiveException>()),
+      );
+
+      expect(secondController.allocateItemId(), 'test-item-1');
+
+      expect(repository.allocatedItemUids, ['user-a']);
+
+      firstSubscription.close();
+      secondSubscription.close();
+    });
+
+    test('mutation completion after logout rejects stale session', () async {
+      final session = await signIn();
+
+      final subscription = watchController(session);
+
+      final controller = subscription.read();
+
+      final pendingAdd = Completer<void>();
+
+      repository.pendingAdd = pendingAdd;
+
+      final operation = controller.addItem(
+        itemId: 'pending-item',
+        name: 'Milk',
+        quantity: 1,
+        unit: 'L',
+      );
+
+      final expectation = expectLater(
+        operation,
+        throwsA(isA<ShoppingSessionInactiveException>()),
+      );
+
+      expect(repository.addedItemUids, ['user-a']);
+
+      await emitAuthState(null);
+
+      pendingAdd.complete();
+
+      await expectation;
+
+      expect(repository.addedItemUids, ['user-a']);
+
+      subscription.close();
     });
   });
 }
