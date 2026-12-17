@@ -44,12 +44,23 @@ class _Auth extends Fake implements FirebaseAuth {
 
 class _Store extends MemoryPantryDocumentStore {
   final failing = <String>{};
+  final readOverrides = <String, List<PantryDocument>>{};
   bool failAdds = false;
+  bool failReads = false;
+  Completer<List<PantryDocument>>? pendingRead;
 
   @override
   Future<String> add(String uid, Map<String, dynamic> data) async {
     if (failAdds) throw const PantryException('Pantry is offline.');
     return super.add(uid, data);
+  }
+
+  @override
+  Future<List<PantryDocument>> list(String uid) async {
+    if (failReads) throw const PantryException('Pantry is offline.');
+    final read = pendingRead;
+    if (read != null) return read.future;
+    return readOverrides[uid] ?? super.list(uid);
   }
 
   @override
@@ -61,6 +72,7 @@ class _Store extends MemoryPantryDocumentStore {
 class _ShoppingRepository extends Fake implements ShoppingRepository {
   List<ShoppingItem> items = const [ShoppingItem('milk', 'Milk', 1.125, 'L')];
   bool failWrites = false;
+  int handoffCount = 0;
   Completer<void>? pendingHandoff;
   List<Ingredient> missing = const [];
   final _changes = StreamController<void>.broadcast();
@@ -100,6 +112,7 @@ class _ShoppingRepository extends Fake implements ShoppingRepository {
     required List<Ingredient> ingredients,
     void Function()? requireActiveSession,
   }) async {
+    handoffCount++;
     await pendingHandoff?.future;
     requireActiveSession?.call();
     if (failWrites) throw StateError('offline');
@@ -202,6 +215,12 @@ void main() {
             )
             .toMap(),
       );
+
+  Future<void> seedRiceBowlPantry() async {
+    await save('a', 'Rice', 150, 'Grams');
+    await save('a', 'Chickpeas', 200, 'Grams');
+    await save('a', 'Lemon', 1, 'Pieces');
+  }
 
   testWidgets('every tab uses the signed-in pantry, including form units', (
     tester,
@@ -447,6 +466,138 @@ void main() {
     await addMissing(tester);
     expect(find.byType(ShoppingPage), findsOneWidget);
   });
+
+  testWidgets('open recipe reflects replenishment and subsequent stock loss', (
+    tester,
+  ) async {
+    await seedRiceBowlPantry();
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Recipes');
+    await openRecipe(tester, 'Spinach & chickpea rice bowl');
+    expect(find.text('Still needed'), findsOneWidget);
+
+    await save('a', 'Spinach', 80, 'Grams');
+    await tester.pumpAndSettle();
+    expect(find.text('Ready to cook'), findsOneWidget);
+    expect(find.text('Still needed'), findsNothing);
+    expect(find.text('Add missing to shopping list'), findsNothing);
+    expect(shopping.handoffCount, 0);
+
+    final spinach = store
+        .documentsFor('a')
+        .singleWhere((document) => document.id == 'Spinach');
+    await store.set('a', 'Spinach', {
+      ...spinach.data,
+      'expirationDate': _inDays(-1),
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Ready to cook'), findsNothing);
+    expect(find.text('Still needed'), findsOneWidget);
+    expect(find.text('80 g'), findsNWidgets(2));
+  });
+
+  testWidgets('open dashboard recipe sends only the remaining quantity', (
+    tester,
+  ) async {
+    await seedRiceBowlPantry();
+    await mount(tester);
+    await signIn(tester, 'a');
+    final dashboard = tester.widget<DashboardPage>(find.byType(DashboardPage));
+    dashboard.openRecipe(
+      dashboard.recommendations.singleWhere(
+        (match) => match.recipe.title == 'Spinach & chickpea rice bowl',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('80 g'), findsNWidgets(2));
+
+    await save('a', 'Spinach', 0.03, 'Kilograms');
+    await tester.pumpAndSettle();
+    expect(find.text('80 g'), findsOneWidget);
+    expect(find.text('50 g'), findsOneWidget);
+    await addMissing(tester);
+    expect(shopping.handoffCount, 1);
+    expect(shopping.missing.single.name, 'Spinach');
+    expect(shopping.missing.single.quantity, closeTo(50, 0.000001));
+    expect(shopping.missing.single.unit, 'g');
+  });
+
+  testWidgets('submission checks newer stock even before the stream updates', (
+    tester,
+  ) async {
+    await seedRiceBowlPantry();
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Recipes');
+    await openRecipe(tester, 'Spinach & chickpea rice bowl');
+
+    store.readOverrides['a'] = [
+      ...store.documentsFor('a'),
+      PantryDocument(
+        id: 'spinach-from-other-client',
+        data: testFoodItem(
+          name: 'Spinach',
+          quantity: 80,
+          unit: 'Grams',
+        ).copyWith(expirationDate: _inDays(1)).toMap(),
+      ),
+    ];
+    await addMissing(tester);
+    expect(shopping.handoffCount, 0);
+    expect(find.byType(ShoppingPage), findsNothing);
+    expect(
+      find.text('You already have all the ingredients for this recipe.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('recipe submission blocks a failed Pantry check and can retry', (
+    tester,
+  ) async {
+    await seedRiceBowlPantry();
+    await mount(tester);
+    await signIn(tester, 'a');
+    await open(tester, 'Recipes');
+    await openRecipe(tester, 'Spinach & chickpea rice bowl');
+
+    store.failReads = true;
+    await addMissing(tester);
+    expect(shopping.handoffCount, 0);
+    expect(
+      find.text('Could not check your pantry. Please try again.'),
+      findsOneWidget,
+    );
+    expect(find.text('Add missing to shopping list'), findsOneWidget);
+
+    store.failReads = false;
+    await addMissing(tester);
+    expect(shopping.handoffCount, 1);
+    expect(shopping.missing.single.quantity, 80);
+    expect(find.byType(ShoppingPage), findsOneWidget);
+  });
+
+  testWidgets(
+    'a Pantry check that finishes after switching accounts cannot add items',
+    (tester) async {
+      await seedRiceBowlPantry();
+      await mount(tester);
+      await signIn(tester, 'a');
+      await open(tester, 'Recipes');
+      await openRecipe(tester, 'Spinach & chickpea rice bowl');
+      final pending = Completer<List<PantryDocument>>();
+      store.pendingRead = pending;
+      await addMissing(tester);
+      expect(find.text('Adding ingredients…'), findsOneWidget);
+
+      await signIn(tester, 'b');
+      pending.complete(store.documentsFor('a'));
+      await tester.pumpAndSettle();
+      expect(find.byType(DashboardPage), findsOneWidget);
+      expect(find.byType(ShoppingPage), findsNothing);
+      expect(shopping.handoffCount, 0);
+    },
+  );
 
   testWidgets('an old recipe request cannot navigate the next account', (
     tester,

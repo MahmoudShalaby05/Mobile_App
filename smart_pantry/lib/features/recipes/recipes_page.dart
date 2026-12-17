@@ -1,10 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/food_item.dart';
+import '../../providers/firebase_providers.dart';
 import '../../theme/pantry_theme.dart';
 import '../../widgets/pantry_widgets.dart';
+import '../pantry/providers/pantry_provider.dart';
+import '../pantry/services/pantry_service.dart';
 import 'recipe.dart';
 import 'recipe_matcher.dart';
 import 'recipe_presentation.dart';
@@ -128,65 +132,119 @@ class _RecipesPageState extends State<RecipesPage> {
   }
 }
 
-/// Retains the existing shell callback and accepts asynchronous cart writes.
+/// Opens recipe details against the signed-in or in-memory guest pantry.
 Future<void> showRecipe(
   BuildContext context,
-  RecipeMatch match,
+  Recipe recipe,
   AddRecipeIngredients? addMissing, {
-  Widget Function(Widget)? guard,
+  String? sessionUid,
+  List<FoodItem>? guestPantry,
   VoidCallback? onShoppingUpdated,
 }) async {
+  assert((sessionUid == null) != (guestPantry == null));
   final shoppingUpdated = await Navigator.of(context).push<bool>(
     MaterialPageRoute(
-      builder: (_) {
-        final page = _RecipeDetail(match: match, addMissing: addMissing);
-        return guard?.call(page) ?? page;
-      },
+      builder: (_) => _RecipeDetail(
+        recipe: recipe,
+        addMissing: addMissing,
+        sessionUid: sessionUid,
+        guestPantry: guestPantry,
+      ),
     ),
   );
   if (context.mounted && shoppingUpdated == true) onShoppingUpdated?.call();
 }
 
-class _RecipeDetail extends StatefulWidget {
-  const _RecipeDetail({required this.match, required this.addMissing});
+class _RecipeDetail extends ConsumerStatefulWidget {
+  const _RecipeDetail({
+    required this.recipe,
+    required this.addMissing,
+    required this.sessionUid,
+    required this.guestPantry,
+  });
 
-  final RecipeMatch match;
+  final Recipe recipe;
   final AddRecipeIngredients? addMissing;
+  final String? sessionUid;
+  final List<FoodItem>? guestPantry;
 
   @override
-  State<_RecipeDetail> createState() => _RecipeDetailState();
+  ConsumerState<_RecipeDetail> createState() => _RecipeDetailState();
 }
 
-class _RecipeDetailState extends State<_RecipeDetail> {
+class _RecipeDetailState extends ConsumerState<_RecipeDetail> {
   bool _saving = false;
 
+  bool _canUsePantry() {
+    final uid = widget.sessionUid;
+    if (uid == null) return true;
+    final session = ref.read(authStateProvider);
+    final pantry = ref.read(pantryItemsProvider);
+    return !session.isLoading &&
+        session.asData?.value?.uid == uid &&
+        ref.read(firebaseAuthProvider).currentUser?.uid == uid &&
+        !pantry.isLoading &&
+        pantry.asData != null;
+  }
+
   Future<void> _addMissing() async {
-    if (_saving) return;
+    if (_saving || !_canUsePantry()) return;
     setState(() => _saving = true);
     try {
-      await widget.addMissing!(widget.match.shortfalls);
+      final pantry =
+          widget.guestPantry ??
+          await ref.read(pantryServiceProvider).getFoodItems();
+      if (!mounted ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          !_canUsePantry()) {
+        return;
+      }
+      final match = matchRecipes([widget.recipe], pantry).single;
+      if (match.ready) {
+        _notify('You already have all the ingredients for this recipe.');
+        return;
+      }
+      await widget.addMissing!(match.shortfalls);
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
         Navigator.of(context).pop(true);
       }
+    } on PantryException {
+      _notify('Could not check your pantry. Please try again.');
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Could not add the ingredients to your shopping list. Please try again.',
-            ),
-          ),
-        );
-      }
+      _notify(
+        'Could not add the ingredients to your shopping list. Please try again.',
+      );
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
+  void _notify(String message) {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
   @override
   Widget build(BuildContext context) {
-    final match = widget.match;
-    final recipe = match.recipe;
+    final uid = widget.sessionUid;
+    if (uid != null) {
+      final session = ref.watch(authStateProvider);
+      if (session.isLoading || session.asData?.value?.uid != uid) {
+        return Scaffold(
+          appBar: AppBar(title: const Text('Recipe')),
+          body: const Center(child: Text('This recipe session has ended.')),
+        );
+      }
+    }
+
+    final guestPantry = widget.guestPantry;
+    final pantry = guestPantry == null
+        ? ref.watch(pantryItemsProvider)
+        : AsyncData(guestPantry);
+    final recipe = widget.recipe;
+    final items = pantry.isLoading ? null : pantry.asData?.value;
+    final match = items == null ? null : matchRecipes([recipe], items).single;
     return Scaffold(
       appBar: AppBar(title: const Text('Recipe')),
       body: SafeArea(
@@ -219,7 +277,20 @@ class _RecipeDetailState extends State<_RecipeDetail> {
                     ),
                     for (final ingredient in recipe.ingredients)
                       _IngredientRow(ingredient),
-                    if (!match.ready) ...[
+                    if (match == null) ...[
+                      const SizedBox(height: 16),
+                      if (pantry.hasError) ...[
+                        const Text('Could not check your pantry.'),
+                        TextButton(
+                          onPressed: () => ref.invalidate(pantryItemsProvider),
+                          child: const Text('Retry pantry'),
+                        ),
+                      ] else
+                        const Text('Checking your pantry…'),
+                    ] else if (match.ready) ...[
+                      const SizedBox(height: 16),
+                      const Text('Ready to cook'),
+                    ] else ...[
                       const SizedBox(height: 16),
                       Text(
                         'Still needed',

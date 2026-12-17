@@ -16,7 +16,7 @@ In a second PowerShell window, launch the normal app.
 flutter run -d emulator-5554 --dart-define=USE_FIREBASE_EMULATORS=true
 ```
 
-Sign in with a local emulator account. Open **Recipes**, choose a dish, and select **Add missing to shopping list**. A confirmed write opens **Shopping**. A failed write leaves the recipe open with its missing quantities and a retry option.
+Sign in with a local emulator account. Open **Recipes**, choose a dish, and select **Add missing to shopping list**. Open details refresh as the Pantry changes. The app checks Pantry again before submitting and sends only the quantities still needed. A confirmed write opens **Shopping**. If all ingredients are available, the recipe stays open and no Shopping write is made. A failed write leaves the recipe open for retry.
 
 The baseline purchase workflow saves a checked-off ingredient directly to Pantry and offers **Edit** in the confirmation message. The prefilled screen is **Edit Food** and opens after the save. Return to Recipes or ask Pantry Assistant about the ingredient to see the live change.
 
@@ -41,7 +41,7 @@ Try **Ask Pantry Assistant** with “What expires first?” or “What can I mak
 | `recipeMatchesProvider` | `AsyncValue<List<RecipeMatch>>` from the active user's pantry, or an empty list when signed out |
 | `mealPlanRepositoryProvider(uid)` | `MealPlanRepository` scoped to the requested active UID |
 | `mealPlanWeekProvider((repository: repository, monday: monday))` | `AsyncValue<List<PlannedMeal>>` for the week |
-| `showRecipe(context, match, addMissing, onShoppingUpdated: ...)` | Opens details. Calls the navigation callback after a successful write and route dismissal. |
+| `showRecipe(context, recipe, addMissing, ...)` | Opens live details for a signed-in `sessionUid` or a `guestPantry`. Calls `onShoppingUpdated` after a successful write and route dismissal. |
 | `addRecipeShortfalls(container, uid, ingredients)` | Runs the existing `shoppingSessionProvider` and `shoppingMutationControllerProvider` flow through `ShoppingRepository.addMissingIngredients()` and propagates failure |
 
 The feature reads `users/{uid}/pantryItems` and hands Shopping data to `users/{uid}/shoppingItems/{itemId}` through the shared repositories. Signed-in plans use `users/{uid}/mealPlans/{YYYY-MM-DD}` with the same `date` and `recipeId` strings. Matching aggregates compatible stock, uses older stock first, and ignores expired ingredients. Ingredient labels display **1 piece**, while stored units continue using the agreed values. The module requires no new packages.
@@ -56,6 +56,7 @@ The feature reads `users/{uid}/pantryItems` and hands Shopping data to `users/{u
 | M5-04 | Recipe details and assistant replies use a shared singular display label for one piece. |
 | M5-05 | Handoffs from Recipes and the dashboard keep details open on failure, support retry, and switch tabs on confirmed success. A stale session cannot navigate a new account. |
 | M5-06 | This guide documents the current architecture, emulator commands, and verification. |
+| NEW-M5-01 | Open details observe Pantry changes and recalculate at submission. Partial stock reduces the handoff quantity. Full stock skips Shopping entirely. Expired stock stays excluded and failed Pantry checks leave details open for retry. |
 
 ## Changed files
 
@@ -78,11 +79,15 @@ flutter test --no-pub
 node test/firestore_emulator_test.mjs
 ```
 
-**Final automated results:** Static analysis reported no issues. All **295 Flutter tests passed**. The local Firebase rules suite passed the Auth registration and login checks and **77 Firestore rules assertions**. Focused widget tests cover failed handoffs and retries from both entry points, a deferred write during account switching, planner restoration, and separation of guest plans.
+### Final automated results
+
+Static analysis reported no issues. All **300 Flutter tests passed**. The local Firebase rules suite passed the Auth registration and login checks and **77 Firestore rules assertions**. The NEW-M5-01 tests cover live replenishment, expired stock, partial quantities, a fresh Pantry read before the stream catches up, failed reads, and account changes during a pending read. Earlier regressions cover retryable Shopping errors, meal restoration, and guest isolation.
 
 ## Android and Firestore evidence
 
 Executed on Pixel 7 with the normal Android entry point and two disposable users in the local Firebase emulators.
+
+For NEW-M5-01, a second local Firebase client added 80 g of spinach while the rice bowl details stayed open. The screen changed to **Ready to cook**, the Shopping action disappeared, and the Shopping collection stayed empty. Changing that batch to 30 g updated the open shortfall to 50 g. Submitting created exactly one Shopping entry for 50 g of spinach.
 
 | Review checks | Executed result |
 | --- | --- |

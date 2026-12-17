@@ -107,11 +107,12 @@ class RecipesFeature extends ConsumerWidget {
         ? child
         : _RecipeSessionGuard(uid: sessionUid, child: child);
 
-    Future<void> openRecipe(RecipeMatch match) => showRecipe(
+    Future<void> openRecipe(Recipe recipe) => showRecipe(
       context,
-      match,
+      recipe,
       addMissing,
-      guard: guard,
+      sessionUid: sessionUid,
+      guestPantry: _guestPantry,
       onShoppingUpdated: onShoppingUpdated,
     );
 
@@ -133,28 +134,15 @@ class RecipesFeature extends ConsumerWidget {
           ),
         ),
       );
-      if (!context.mounted || recipe == null) return;
-      final pantry = sessionUid == null
-          ? AsyncData(_guestPantry!)
-          : ref.read(pantryItemsProvider);
-      final currentUser = sessionUid == null
-          ? null
-          : ref.read(authStateProvider);
-      if (sessionUid != null &&
-          (currentUser!.isLoading ||
-              currentUser.asData?.value?.uid != sessionUid)) {
-        return;
-      }
-      final items = pantry.asData?.value;
-      if (!pantry.isLoading && items != null) {
-        await openRecipe(matchRecipes([recipe], items).single);
+      if (context.mounted && recipe != null) {
+        await openRecipe(recipe);
       }
     }
 
     return RecipesPage(
       key: ValueKey(sessionUid),
       matches: matches,
-      onOpen: openRecipe,
+      onOpen: (match) => openRecipe(match.recipe),
       onAssistant: openAssistant,
       onPlanner: () {
         final repository = mealPlanner();
