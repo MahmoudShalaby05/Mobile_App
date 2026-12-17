@@ -11,6 +11,7 @@ import 'features/authentication/login_page.dart';
 import 'features/authentication/profile_avatar.dart';
 import 'features/authentication/profile_picture_store.dart';
 import 'features/dashboard/dashboard_page.dart';
+import 'features/expiration/providers/expiration_provider.dart';
 import 'features/expiration/use_first_page.dart';
 import 'features/pantry/pantry_page.dart';
 import 'features/pantry/providers/pantry_provider.dart';
@@ -84,6 +85,9 @@ class _SessionAppState extends ConsumerState<_SessionApp> {
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(authStateProvider);
+    // Keeps expiration reminders in sync on every screen, through sign-out and
+    // account switches. Listening does not rebuild the app.
+    ref.listen(expirationReminderSyncProvider, (_, _) {});
     return session.when(
       loading: () => _pantryApp(
         const Scaffold(body: Center(child: CircularProgressIndicator())),
@@ -206,7 +210,7 @@ class _DataStatus extends StatelessWidget {
   );
 }
 
-class _PantryShell extends StatefulWidget {
+class _PantryShell extends ConsumerStatefulWidget {
   const _PantryShell({this.user, this.auth});
 
   final FirebaseAuth? auth;
@@ -214,10 +218,10 @@ class _PantryShell extends StatefulWidget {
   final User? user;
 
   @override
-  State<_PantryShell> createState() => _PantryShellState();
+  ConsumerState<_PantryShell> createState() => _PantryShellState();
 }
 
-class _PantryShellState extends State<_PantryShell> {
+class _PantryShellState extends ConsumerState<_PantryShell> {
   final _pantry = demoPantry();
   final _shopping = [...demoShopping];
   final _guestMealPlanner = MemoryMealPlanRepository();
@@ -475,7 +479,8 @@ class _PantryShellState extends State<_PantryShell> {
         _shopping.where((item) => !item.isPurchased).length,
       );
     }
-    if (_selected == 1) return const PantryScreen();
+    // Not const, so a new calendar day also rebuilds the pantry cards.
+    if (_selected == 1) return PantryScreen();
     return Consumer(
       builder: (context, ref, _) {
         final pantry = ref.watch(pantryItemsProvider);
@@ -566,6 +571,8 @@ class _PantryShellState extends State<_PantryShell> {
 
   @override
   Widget build(BuildContext context) {
+    // Days remaining on every tab change at midnight or after a resume.
+    ref.watch(calendarDayProvider);
     return PopScope<Object?>(
       canPop: _selected == 0,
       onPopInvokedWithResult: (didPop, _) {
