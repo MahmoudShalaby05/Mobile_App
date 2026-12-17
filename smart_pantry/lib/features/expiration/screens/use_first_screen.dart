@@ -51,10 +51,7 @@ class _UseFirstStatus extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      const PageHeading(
-        'Use first',
-        'Everything in your pantry, soonest to expire first.',
-      ),
+      const PageHeading('Use first', UseFirstPage.description),
       Padding(
         padding: const EdgeInsets.symmetric(vertical: 48),
         child: Center(child: child),

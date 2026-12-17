@@ -83,6 +83,10 @@ class ExpirationEntry {
   /// Calendar days until expiration. Negative once the item has expired.
   final int daysRemaining;
   final ExpirationStatus status;
+
+  /// Whether the item should be used first: expired, expiring today, or
+  /// expiring within [ExpirationRules.soonDays] days.
+  bool get needsAttention => status != ExpirationStatus.fresh;
 }
 
 /// Pantry items ordered for the Use First screen.

@@ -10,6 +10,15 @@ class FakeReminderScheduler implements ReminderScheduler {
   /// What the permission prompt returns.
   bool grantOnRequest;
 
+  /// Runs before each schedule call, for example to switch accounts midway.
+  Future<void> Function()? beforeSchedule;
+
+  /// Runs before pending reminders are read.
+  Future<void> Function()? duringPending;
+
+  /// Runs while the permission prompt is open.
+  Future<void> Function()? duringPrompt;
+
   /// When set, every call throws it.
   Object? failWith;
 
@@ -33,6 +42,7 @@ class FakeReminderScheduler implements ReminderScheduler {
   Future<bool> requestPermission() async {
     _check();
     permissionRequests++;
+    await duringPrompt?.call();
     enabled = grantOnRequest;
     return enabled;
   }
@@ -46,6 +56,7 @@ class FakeReminderScheduler implements ReminderScheduler {
   @override
   Future<List<ScheduledReminder>> pendingReminders() async {
     _check();
+    await duringPending?.call();
     return [
       for (final reminder in pending.values)
         ScheduledReminder(id: reminder.id, payload: reminder.payload),
@@ -55,6 +66,7 @@ class FakeReminderScheduler implements ReminderScheduler {
   @override
   Future<void> schedule(ExpirationReminder reminder) async {
     _check();
+    await beforeSchedule?.call();
     scheduledCalls.add(reminder);
     pending[reminder.id] = reminder;
   }

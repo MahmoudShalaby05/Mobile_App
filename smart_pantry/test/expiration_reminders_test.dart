@@ -303,6 +303,77 @@ void main() {
       expect(result.error, isA<StateError>());
     });
 
+    test('an empty pantry does not trigger the permission prompt', () async {
+      scheduler.enabled = false;
+      final result = await service.sync(uid: 'u1', items: const []);
+      expect(result.status, ReminderSyncStatus.permissionDenied);
+      expect(scheduler.permissionRequests, 0);
+
+      await service.sync(uid: 'u1', items: [food('a', day(5))]);
+      expect(scheduler.permissionRequests, 1);
+      expect(scheduler.pending, hasLength(3));
+    });
+
+    group('account isolation', () {
+      test("beginSession cancels only other users' reminders", () async {
+        await service.sync(uid: 'u1', items: [food('a', day(5))]);
+        await service.beginSession('u1');
+        expect(scheduler.pending, hasLength(3));
+        await service.beginSession('u2');
+        expect(scheduler.pending, isEmpty);
+      });
+
+      test('beginSession tries again after a failure', () async {
+        await service.sync(uid: 'u1', items: [food('a', day(5))]);
+        scheduler.failWith = StateError('plugin unavailable');
+        await service.beginSession('u2');
+        expect(scheduler.pending, hasLength(3));
+        scheduler.failWith = null;
+        await service.beginSession('u2');
+        expect(scheduler.pending, isEmpty);
+      });
+
+      test('a running sync stops when another account signs in', () async {
+        late Future<void> switched;
+        scheduler.beforeSchedule = () async {
+          scheduler.beforeSchedule = null;
+          switched = service.beginSession('u2');
+        };
+        final result = await service.sync(
+          uid: 'u1',
+          items: [food('a', day(5)), food('b', day(5))],
+        );
+        await switched;
+        expect(result.status, ReminderSyncStatus.superseded);
+        expect(scheduler.scheduledCalls, hasLength(1));
+        expect(scheduler.pending, isEmpty);
+      });
+
+      test('a queued sync of the previous account never runs', () async {
+        final first = service.sync(uid: 'u1', items: [food('a', day(5))]);
+        final second = service.sync(uid: 'u2', items: [food('b', day(5))]);
+        expect((await first).status, ReminderSyncStatus.superseded);
+        await second;
+        expect(scheduler.scheduledCalls.map((r) => r.uid).toSet(), {'u2'});
+      });
+
+      test('signing out while the permission prompt is open', () async {
+        late Future<ReminderSyncResult> signedOut;
+        scheduler
+          ..enabled = false
+          ..duringPrompt = () async {
+            signedOut = service.sync(uid: null, items: const []);
+          };
+        final result = await service.sync(
+          uid: 'u1',
+          items: [food('a', day(5))],
+        );
+        expect(result.status, ReminderSyncStatus.superseded);
+        expect((await signedOut).status, ReminderSyncStatus.signedOut);
+        expect(scheduler.scheduledCalls, isEmpty);
+      });
+    });
+
     test('concurrent syncs run in order and end with the latest pantry', () async {
       final first = service.sync(uid: 'u1', items: [food('a', day(5))]);
       final second = service.sync(uid: 'u1', items: [food('b', day(5))]);

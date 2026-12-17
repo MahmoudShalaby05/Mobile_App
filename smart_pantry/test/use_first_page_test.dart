@@ -75,9 +75,26 @@ void main() {
       expect(find.text('Expires today: 1'), findsOneWidget);
       expect(find.text('Expiring soon: 2'), findsOneWidget);
       expect(find.text('Fresh: 1'), findsOneWidget);
+      // Rice is fresh, so it is listed apart from the items to use first.
+      final fresh = tester.getTopLeft(find.text('Still fresh')).dy;
+      expect(tester.getTopLeft(rice).dy, greaterThan(fresh));
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('expiration-item-5'))).dy,
+        lessThan(fresh),
+      );
+      expect(find.byKey(const ValueKey('use-first-caught-up')), findsNothing);
       // No Riverpod, so no reminder banner and no crash.
       expect(find.byType(ReminderStatusBanner), findsNothing);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('says so when only fresh items are left', (tester) async {
+      await tester.pumpWidget(
+        page(UseFirstPage(items: [food('1', 'Rice', 4)])),
+      );
+      expect(find.byKey(const ValueKey('use-first-caught-up')), findsOneWidget);
+      expect(find.text('Still fresh'), findsOneWidget);
+      expect(cardNames(tester), ['Rice']);
     });
 
     testWidgets('shows the empty state for an empty pantry', (tester) async {
@@ -319,6 +336,26 @@ void main() {
         container.read(expirationReminderSyncProvider).value?.status,
         ReminderSyncStatus.signedOut,
       );
+    });
+
+    test("an outdated build never pairs a user with another's pantry", () async {
+      // u2 signs in while the sync for u1 is cancelling old reminders, so the
+      // u1 build resumes with u2's pantry available.
+      await signIn(null);
+      scheduler.duringPending = () async {
+        scheduler.duringPending = null;
+        await signIn('u2');
+      };
+      await signIn('u1');
+      await settle();
+      expect(scheduler.duringPending, isNull);
+      expect(
+        {
+          for (final r in scheduler.scheduledCalls) (r.uid, r.itemId),
+        },
+        {('u2', 'tofu')},
+      );
+      expect(scheduler.pending.values.map((r) => r.uid).toSet(), {'u2'});
     });
 
     test('a pantry error leaves existing reminders untouched', () async {

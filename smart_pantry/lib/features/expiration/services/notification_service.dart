@@ -271,6 +271,10 @@ enum ReminderSyncStatus {
   /// Notifications are blocked. All expiration reminders were cancelled.
   permissionDenied,
 
+  /// Another account became active before this sync finished. Its own sync
+  /// replaces this one.
+  superseded,
+
   /// This platform has no notification support (guest mode on web/desktop).
   unsupported,
 
@@ -307,7 +311,8 @@ class ReminderSyncResult {
 /// - reminders of any other user are cancelled, so one account's food names
 ///   never appear after another account signs in.
 ///
-/// Syncs run one at a time, in call order.
+/// Operations run one at a time, in call order. The user of the latest call is
+/// the active one: a sync still running for an earlier user stops scheduling.
 class ExpirationReminderService {
   ExpirationReminderService({
     required this._scheduler,
@@ -319,21 +324,61 @@ class ExpirationReminderService {
   Future<void> _queue = Future.value();
   bool _permissionRequested = false;
 
+  /// User of the latest [beginSession] or [sync] call. Null when signed out.
+  String? _activeUid;
+
+  /// User for whom all other users' reminders are known to be cancelled.
+  String? _isolatedUid;
+
+  Future<T> _enqueue<T>(Future<T> Function() operation) {
+    final result = _queue.then((_) => operation());
+    _queue = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  /// Makes [uid] the active user and cancels every other user's reminders.
+  ///
+  /// Call this before loading the user's pantry, so a pantry that is slow or
+  /// fails to load cannot leave another account's reminders scheduled. Repeated
+  /// calls for the same user do nothing. If cancelling fails, the next call
+  /// tries again.
+  Future<void> beginSession(String uid) {
+    _activeUid = uid;
+    if (_isolatedUid == uid) return Future.value();
+    return _enqueue(() async {
+      if (_activeUid != uid) return;
+      try {
+        await _cancelAll([
+          for (final reminder in await _scheduler.pendingReminders())
+            if (reminder.uid != uid) reminder,
+        ]);
+        _isolatedUid = uid;
+      } catch (error, stackTrace) {
+        developer.log(
+          "Could not cancel the previous account's reminders.",
+          name: 'expiration',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+    });
+  }
+
   /// Brings scheduled reminders in line with [items] for [uid].
   ///
   /// A null [uid] cancels every expiration reminder. The system permission
-  /// prompt is shown at most once per service unless [askPermission] is true,
-  /// as from an "Allow notifications" button.
+  /// prompt is shown at most once per service, when there is a first reminder
+  /// to schedule. With [askPermission], as from an "Allow notifications"
+  /// button, it is always shown.
   Future<ReminderSyncResult> sync({
     required String? uid,
     required List<FoodItem> items,
     bool askPermission = false,
   }) {
-    final result = _queue.then(
-      (_) => _sync(uid: uid, items: items, askPermission: askPermission),
+    _activeUid = uid;
+    return _enqueue(
+      () => _sync(uid: uid, items: items, askPermission: askPermission),
     );
-    _queue = result.then<void>((_) {}, onError: (Object _) {});
-    return result;
   }
 
   Future<ReminderSyncResult> _sync({
@@ -341,10 +386,13 @@ class ExpirationReminderService {
     required List<FoodItem> items,
     required bool askPermission,
   }) async {
+    const superseded = ReminderSyncResult(ReminderSyncStatus.superseded);
+    if (uid != _activeUid) return superseded;
     try {
       final pending = await _scheduler.pendingReminders();
       if (uid == null) {
         await _cancelAll(pending);
+        _isolatedUid = null;
         return ReminderSyncResult(
           ReminderSyncStatus.signedOut,
           cancelled: pending.length,
@@ -352,10 +400,19 @@ class ExpirationReminderService {
       }
 
       var allowed = await _scheduler.notificationsEnabled();
-      if (!allowed && (askPermission || !_permissionRequested)) {
+      if (!allowed &&
+          (askPermission ||
+              !_permissionRequested &&
+                  planReminders(
+                    uid: uid,
+                    items: items,
+                    now: _clock(),
+                  ).isNotEmpty)) {
         _permissionRequested = true;
         allowed = await _scheduler.requestPermission();
       }
+      // The account may have changed while the prompt was open.
+      if (uid != _activeUid) return superseded;
       if (!allowed) {
         await _cancelAll(pending);
         return ReminderSyncResult(
@@ -377,6 +434,7 @@ class ExpirationReminderService {
       }
       var scheduled = 0;
       for (final reminder in planned) {
+        if (uid != _activeUid) return superseded;
         if (pendingPayloads[reminder.id] == reminder.payload) {
           scheduled++;
           continue;
