@@ -1,50 +1,101 @@
 # Smart Pantry
 
-A Flutter starter for the CSC422 Food Waste Reduction & Smart Pantry project. Open the app in guest mode with sample pantry and shopping data. The demo shares state across tabs for the current session and resets on restart.
+Smart Pantry helps households reduce food waste. Keep track of what is in stock, use food before it expires, buy only what is missing, and plan meals around ingredients already on hand. The app was built for the CSC422 Food Waste Reduction & Smart Pantry project.
 
-## Run on the Android emulator
+## Integrated features
 
-1. In Android Studio, open **Tools → Device Manager** and start your Android virtual device. If the list is empty, create a Pixel virtual device and download a system image through Device Manager.
-2. Wait for the Android home screen. Open PowerShell in the Smart Pantry folder and run:
-
-```powershell
-flutter pub get
-flutter devices
-flutter run -d emulator-5554
-```
-
-Use the Android emulator ID shown by `flutter devices` if it differs from `emulator-5554`. You can also list installed virtual devices with `flutter emulators` and start one with `flutter emulators --launch Pixel_7` if it uses that name. Press `r` for hot reload or `q` to stop the app.
-
-If the emulator is listed as **offline**, use **Device Manager → Pixel device menu → Cold Boot Now**, then wait for the Android home screen and run `flutter devices` again.
-
-If Gradle reports a missing Android platform, install the requested API under **SDK Manager → SDK Platforms**. The current Flutter setup uses **Android API 36** to build, even if the emulator runs a different Android version.
-
-If Gradle reports a missing NDK, open **Android Studio → Tools → SDK Manager → SDK Tools**, enable **Show Package Details**, and install the requested version under **NDK (Side by side)**. Use `flutter doctor -v` for other Android toolchain issues.
-
-## Team ownership
-
-| Member | Starter files | Next implementation |
+| Owner | Module | What it does |
 | --- | --- | --- |
-| 1 | `lib/app.dart`, `lib/theme/`, `lib/features/dashboard/`, `lib/features/authentication/` | Login, signup, session handling, dashboard integration |
-| 2 | `lib/features/pantry/`, `lib/models/food_item.dart` | Add/edit/delete forms, filters and Firestore CRUD |
-| 3 | `lib/features/expiration/` | Expiration rules, configurable reminders and Android notifications |
-| 4 | `lib/features/shopping/`, `lib/models/shopping_item.dart` | Shopping CRUD, duplicate checks and Firestore persistence |
-| 5 | `lib/features/recipes/` | Recipe catalog, matching, shopping handoff and meal planning |
+| Member 1 | Account and Home | Register, sign in, reset or change a password, update a display name or profile picture, and sign out. Home shows live Pantry and Shopping counts, expiration priorities, and recipe previews. |
+| Member 2 | Pantry | Add, edit, and remove food. Track quantities, units, storage locations, and expiration dates. Search, filter, and sort inventory. |
+| Member 3 | Use First | See expired and soon-to-expire items before fresh stock. Android reminders follow Pantry changes and request notification permission where needed. |
+| Member 4 | Shopping List | Add, edit, remove, and check off items. Recipe shortfalls can update the list, and purchases can create Pantry batches. |
+| Member 5 | Recipes and meal planning | Match a 24-recipe catalog against usable Pantry stock, send missing ingredients to Shopping, and save meals for individual days. The Pantry Assistant uses bundled data. |
 
-The shell owns the in-memory lists. When integrating Firebase and Riverpod, have feature screens read the same pantry and shopping providers. Agree on canonical ingredient names, supported units and expiration rules before wiring the providers.
+## Architecture
 
-## Member 5 — Recipes and meal planning
+Flutter renders the application and Riverpod connects screens to session-aware state, repositories, and services. On Android, Firebase Auth controls access to the signed-in shell. Firebase keeps the native session across app restarts. The shell replaces the account's navigation state on logout or UID changes.
 
-Try **Home → Explore recipes → Spinach & chickpea rice bowl**. The detail screen shows the quantities still needed. **Add missing to shopping list** opens Shopping and reuses existing unchecked entries with the same name and unit. Mark Tomato as used in Pantry to see the omelette fall from ready to cook to two of three ingredients available.
+Cloud Firestore stores each account's data under `users/{uid}`. The profile document stores a thumbnail when one is set. Pantry, Shopping, and meal plans use the `pantryItems`, `shoppingItems`, and `mealPlans` subcollections. [Firestore rules](firestore.rules) enforce access by UID. Android expiration reminders are local device notifications. The desktop and web guest preview uses in-memory sample data that resets when the app restarts.
 
-1. Give each recipe a stable ID and expand the three Dart samples into a curated catalog of 20–30 recipes in a local JSON asset. Include serving size, prep time, quantities, units and instructions.
-2. Extend `recipe_matcher.dart` with the shared ingredient names and expiry policy. It already aggregates matching non-expired stock, converts kg/g and L/ml, ranks cookable recipes first, then favors expiring ingredients. Test partial stock, mixed units, and expired entries.
-3. Wire `addMissing` to Member 4’s shopping provider. Agree on merging repeated additions and pending quantities. The demo keeps the larger pending amount when an exact name and unit match already exists.
-4. Add a weekly planner with seven date slots and a recipe picker. Store the date and recipe ID for each planned meal, allow replacing or clearing a slot, and agree on per-user persistence with Member 1.
-5. Demo the full flow by changing pantry stock, opening a recommendation, adding ingredient shortfalls to Shopping, and assigning the recipe to a day.
+## Requirements
 
-```powershell
-flutter analyze
-flutter test
+- **Flutter and Dart.** The lockfile requires Flutter 3.47.0 or newer and Dart 3.13.4 or newer within Dart 3. The verified toolchain used Flutter 3.47.5 and Dart 3.13.4.
+- **Android.** Install SDK Platform 37 for the app and Platform 34 for the locked Firebase plugins, Build Tools 36.0.0, Android Platform Tools, and NDK 28.2.13676358. The app targets API 36 and supports API 24 and newer. The project uses Gradle Wrapper 9.3.1 and Android Gradle Plugin 9.1.1, which requires JDK 17 or newer. [Android Gradle Plugin compatibility](https://developer.android.com/build/releases/agp-9-1-0-release-notes#compatibility)
+- **Locked packages.** Firebase Core 5.2.0, Firebase Auth 7.1.0, Cloud Firestore 7.2.0, Riverpod 3.5.0, Image Picker 1.2.4, Image 4.3.0, Local Notifications 23.0.4, and Timezone 0.11.2. See [pubspec.yaml](pubspec.yaml) and [pubspec.lock](pubspec.lock) for the full dependency set.
+- **Firebase emulator tests.** Use Node.js 20 or newer, a Firebase CLI version compatible with that Node release, and JDK 21 or newer. The regression scripts use Node's built-in test utilities and fetch API. [Firebase CLI setup](https://firebase.google.com/docs/cli) · [Local Emulator Suite setup](https://firebase.google.com/docs/emulator-suite/install_and_configure)
+
+## Project structure
+
+```text
+lib/main.dart                       Firebase setup and application entry point
+lib/app.dart                        Session gate and tab shell
+lib/features/                       Authentication, Home, Pantry, Use First, Shopping, Recipes
+lib/providers/                      Shared Firebase and Shopping providers
+lib/models/                         Shared food and Shopping item models
+lib/theme/ and lib/widgets/         Shared styling and widgets
+assets/                             Branding and food imagery
+android/                            Android app and Gradle configuration
+firestore.rules                     Firestore ownership and profile thumbnail rules
+firebase.emulators.json             Loopback Auth and Firestore setup
+test/                               Flutter tests and Node emulator regressions
+tool/                               Android device test entry points
+docs/                               Member handoff and shared foundation notes
 ```
 
+## Set up and debug
+
+From the repository root, open the Flutter project and resolve the locked dependencies.
+
+```sh
+cd smart_pantry
+flutter doctor -v
+flutter pub get --enforce-lockfile
+```
+
+For Android, connect an authorized USB-debugging device and select its ID explicitly. Use hot reload with `r` or hot restart with `R` in an existing Flutter debug session.
+
+```sh
+flutter devices
+flutter run -d "<android-device-id>"
+flutter build apk --debug
+```
+
+A normal Android debug run uses the checked-in Firebase client configuration and the team's live project. Run automated and data-changing acceptance checks with synthetic accounts in the isolated Firebase emulators.
+
+## Firebase emulators
+
+The demo project is `demo-smart-pantry`. The configuration binds Auth to `127.0.0.1:19099` and Firestore to `127.0.0.1:18080` and loads the checked-in rules. Run the isolated regression scripts from `smart_pantry`. In Windows PowerShell, use `firebase.cmd` if the script shim is blocked by execution policy.
+
+```sh
+firebase emulators:exec --only auth,firestore --project demo-smart-pantry --config firebase.emulators.json "node test/firestore_emulator_test.mjs && node test/profile_picture_rules_emulator_test.mjs && node test/account_deletion_emulator_test.mjs"
+```
+
+For interactive checks with an approved Android virtual device, start the Firebase emulators in one terminal and run the debug app in a second terminal.
+
+```sh
+firebase emulators:start --only auth,firestore --project demo-smart-pantry --config firebase.emulators.json
+flutter run -d "<android-emulator-id>" --dart-define=USE_FIREBASE_EMULATORS=true
+```
+
+The flag selects a separate named Firebase app, disables demo Firestore persistence, and connects through the Android emulator's host loopback alias, `10.0.2.2`. Interactive Firebase testing on a physical Android device requires a reachable host and port setup for that device. [Android emulator networking](https://developer.android.com/studio/run/emulator-networking-address) · [Shared Firebase foundation](docs/shared_foundation.md)
+
+## Static analysis and tests
+
+```sh
+flutter pub get --offline --enforce-lockfile  # Once dependencies are cached
+flutter analyze --no-pub --fatal-infos
+flutter test --no-pub test/expiration_app_sync_test.dart test/use_first_page_test.dart
+flutter test --no-pub
+git diff --check
+```
+
+## Known limitations and acceptance
+
+- **Members 1 and 4.** Shopping remains gated by Pantry availability, and switching accounts while Shopping is open can throw during provider teardown.
+- **Members 1, 2, and 4.** A checked-off purchase can lose its Pantry retry action after an interrupted transfer and app restart. Shopping's duplicate checks also need verification with two concurrent devices.
+- **Member 2.** The Pantry sort dropdown can overflow at narrow widths with large text.
+- **Member 3.** Notification cleanup covers scheduled reminders. Confirm cleanup of notifications already displayed when an account signs out or switches.
+- **Release.** Self-service email changes and permanent account deletion are unavailable. An approved deletion process and Android release signing are pending before distribution. The current release variant uses debug signing.
+
+Physical-device acceptance is pending for the current changes. On an authorized device or in an approved test environment, check cold start, session restore, logout and Android Back, account switching, password recovery and profile photos, offline and reconnect behavior, and purchase recovery after restart. Verify recipe-to-Shopping handoff, meal-plan persistence, notification permissions and delivery, and TalkBack with large text. Widget tests cover the Use First card at standard phone width and at 320 logical pixels with 2× text.
