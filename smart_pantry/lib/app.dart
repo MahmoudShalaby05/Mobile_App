@@ -496,8 +496,10 @@ class _PantryShellState extends State<_PantryShell> {
 
     void openRecipe(RecipeMatch match) => showRecipe(
       context,
-      match,
+      match.recipe,
       widget.user == null ? _addMissing : _addMissingToSavedList,
+      sessionUid: widget.user?.uid,
+      guestPantry: widget.user == null ? _pantry : null,
       onShoppingUpdated: () => _open(3),
     );
 
