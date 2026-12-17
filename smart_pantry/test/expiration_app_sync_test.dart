@@ -69,24 +69,53 @@ class _ShoppingRepository extends Fake implements ShoppingRepository {
     out.onCancel = changes.cancel;
   });
 
+  int _nextPurchase = 0;
+
   @override
-  Future<void> setPurchased({
+  Future<String?> setPurchased({
     required String uid,
     required String itemId,
     required bool isPurchased,
     void Function()? requireActiveSession,
   }) async {
-    items = [
-      for (final item in items)
-        item.id == itemId ? item.copyWith(isPurchased: isPurchased) : item,
-    ];
+    requireActiveSession?.call();
+    final current = items.singleWhere((item) => item.id == itemId);
+    if (current.isPurchased == isPurchased) return current.purchaseId;
+    final updated = current.copyWith(
+      isPurchased: isPurchased,
+      purchaseId: isPurchased ? 'evt-${_nextPurchase++}' : null,
+    );
+    items = [for (final item in items) item.id == itemId ? updated : item];
     _changes.add(null);
+    return updated.purchaseId;
   }
 }
 
 /// Runs the real signed-in app shell and checks that reminders and statuses
 /// stay correct without opening the Use First tab.
 void main() {
+  test('Shopping test double retains purchase IDs until unchecking', () async {
+    final repository = _ShoppingRepository();
+    addTearDown(repository._changes.close);
+
+    Future<String?> setPurchased(bool purchased) => repository.setPurchased(
+      uid: 'user',
+      itemId: 'milk',
+      isPurchased: purchased,
+    );
+
+    final purchaseId = await setPurchased(true);
+    expect(purchaseId, isNotNull);
+    expect(repository.items.single.purchaseId, purchaseId);
+    expect(await setPurchased(true), purchaseId);
+    expect(await setPurchased(false), isNull);
+    expect(repository.items.single.purchaseId, isNull);
+
+    final nextPurchaseId = await setPurchased(true);
+    expect(nextPurchaseId, isNotNull);
+    expect(nextPurchaseId, isNot(purchaseId));
+  });
+
   late _Auth auth;
   late _Store store;
   late FakeReminderScheduler scheduler;
