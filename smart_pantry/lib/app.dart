@@ -356,11 +356,25 @@ class _PantryShellState extends State<_PantryShell> {
       return;
     }
 
+    await _savePurchase(item, food, messenger);
+  }
+
+  // Saves the pantry batch for one purchase. With a purchase ID the save is
+  // idempotent, so a retry after an error that hid a successful save (such as
+  // a lost acknowledgement) returns the same batch instead of adding another.
+  Future<void> _savePurchase(
+    ShoppingItem item,
+    FoodItem food,
+    ScaffoldMessengerState messenger,
+  ) async {
+    final uid = widget.user?.uid;
+    final purchaseId = item.purchaseId;
     final providers = ProviderScope.containerOf(context, listen: false);
     try {
-      final saved = await providers
-          .read(pantryServiceProvider)
-          .addFoodItem(food);
+      final service = providers.read(pantryServiceProvider);
+      final saved = purchaseId == null
+          ? await service.addFoodItem(food)
+          : await service.addPurchasedFoodItem(food, purchaseId: purchaseId);
       if (!mounted) return;
       messenger.showSnackBar(
         SnackBar(
@@ -389,6 +403,17 @@ class _PantryShellState extends State<_PantryShell> {
             '${item.name} was checked off but could not be added to your '
             'pantry. ${pantryErrorMessage(error)}',
           ),
+          // Only offered when the retry cannot add a duplicate batch.
+          action: purchaseId == null
+              ? null
+              : SnackBarAction(
+                  label: 'Retry',
+                  onPressed: () {
+                    // Never retry into a different account's pantry.
+                    if (!mounted || widget.user?.uid != uid) return;
+                    _savePurchase(item, food, messenger);
+                  },
+                ),
         ),
       );
     }
