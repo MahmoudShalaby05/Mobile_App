@@ -500,12 +500,22 @@ class ShoppingRepository {
     }, requireActiveSession: requireActiveSession);
   }
 
-  Future<void> setPurchased({
+  /// Sets the purchase state of a shopping item and returns the item's
+  /// purchase ID afterwards (see [ShoppingItem.purchaseId]).
+  ///
+  /// Checking an item off records a new purchase ID in the same transaction,
+  /// so Pantry can add that purchase at most once. If the item is already
+  /// purchased (for example a retry after a lost acknowledgement), nothing is
+  /// written and the purchase ID already stored is returned, so the retried
+  /// transfer reuses it. Unchecking clears the purchase ID and returns null.
+  Future<String?> setPurchased({
     required String uid,
     required String itemId,
     required bool isPurchased,
     void Function()? requireActiveSession,
-  }) {
+  }) async {
+    String? purchaseId;
+
     void requireActiveUser() {
       _requireAuthenticatedUser(
         uid,
@@ -513,14 +523,20 @@ class ShoppingRepository {
       );
     }
 
-    return _runMutation(uid, () async {
+    await _runMutation(uid, () async {
       final document = _shoppingDocument(uid, itemId);
 
       final items = isPurchased ? <ShoppingItem>[] : await _getServerItems(uid);
 
+      // Allocated once per call, so a transaction retry reuses it.
+      final newPurchaseId = isPurchased ? allocateItemId(uid) : null;
+      String? committedPurchaseId;
+
       requireActiveUser();
 
       await _runTransaction((transaction) async {
+        // Firestore may retry the callback: keep only the last attempt.
+        committedPurchaseId = null;
         requireActiveUser();
 
         final existingDocument = await transaction.get(document);
@@ -537,6 +553,7 @@ class ShoppingRepository {
         );
 
         if (existingItem.isPurchased == isPurchased) {
+          committedPurchaseId = existingItem.purchaseId;
           return;
         }
 
@@ -549,9 +566,17 @@ class ShoppingRepository {
           );
         }
 
-        transaction.update(document, {'isPurchased': isPurchased});
+        transaction.update(document, {
+          'isPurchased': isPurchased,
+          'purchaseId': isPurchased ? newPurchaseId : FieldValue.delete(),
+        });
+        committedPurchaseId = newPurchaseId;
       });
+
+      purchaseId = committedPurchaseId;
     }, requireActiveSession: requireActiveSession);
+
+    return purchaseId;
   }
 
   Future<void> addMissingIngredients({

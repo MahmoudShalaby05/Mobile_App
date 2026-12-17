@@ -222,7 +222,7 @@ class _PantryShellState extends State<_PantryShell> {
   final _pantry = demoPantry();
   final _shopping = [...demoShopping];
   final _guestMealPlanner = MemoryMealPlanRepository();
-  final _pendingPantryTransfers = <String>{};
+  final _pendingPantryTransfers = <(String, String?)>{};
   int _selected = 0;
   int _nextShoppingId = 0;
   int _nextPantryId = 0;
@@ -340,16 +340,17 @@ class _PantryShellState extends State<_PantryShell> {
   // Adds a checked-off shopping item to the pantry without leaving the list.
   // Missing details are filled in by pantryItemForPurchase; the message offers
   // Edit so the user can correct them.
-  bool get _hasActiveAccount =>
+  bool _isActivePurchaseAccount(String uid) =>
       mounted &&
-      widget.user != null &&
-      widget.auth?.currentUser?.uid == widget.user!.uid;
+      widget.user?.uid == uid &&
+      widget.auth?.currentUser?.uid == uid;
 
   Future<void> _addPurchasedToPantry(ShoppingItem item) async {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
+    final uid = widget.user?.uid;
 
-    if (widget.user == null) {
+    if (uid == null) {
       final food = pantryItemForPurchase(item, pantry: _pantry);
       setState(
         () => _pantry.add(food.copyWith(id: 'purchased-${_nextPantryId++}')),
@@ -360,22 +361,39 @@ class _PantryShellState extends State<_PantryShell> {
       return;
     }
 
-    if (!_hasActiveAccount) return;
+    if (!_isActivePurchaseAccount(uid)) return;
+    final purchaseId = item.purchaseId;
+    final retry = purchaseId == null
+        ? null
+        : SnackBarAction(
+            label: 'Retry',
+            onPressed: () {
+              if (_isActivePurchaseAccount(uid)) {
+                unawaited(_addPurchasedToPantry(item));
+              }
+            },
+          );
     final providers = ProviderScope.containerOf(context, listen: false);
     final pantryState = providers.read(pantryItemsProvider);
     final pantry = pantryState.isLoading ? null : pantryState.asData?.value;
     if (pantry == null) {
+      final guidance = retry == null
+          ? 'Add the item in Pantry when it is available.'
+          : 'Retry when Pantry is available.';
       messenger.showSnackBar(
         SnackBar(
           content: Text(
             '${item.name} was checked off. Pantry is unavailable. '
-            'Add the item in Pantry when it is available.',
+            '$guidance',
           ),
+          action: retry,
         ),
       );
       return;
     }
-    if (!_pendingPantryTransfers.add(item.id)) {
+
+    final transfer = (item.id, purchaseId);
+    if (!_pendingPantryTransfers.add(transfer)) {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
@@ -386,10 +404,12 @@ class _PantryShellState extends State<_PantryShell> {
       return;
     }
     try {
-      final saved = await providers
-          .read(pantryServiceProvider)
-          .addFoodItem(pantryItemForPurchase(item, pantry: pantry));
-      if (!_hasActiveAccount) return;
+      final service = providers.read(pantryServiceProvider);
+      final food = pantryItemForPurchase(item, pantry: pantry);
+      final saved = purchaseId == null
+          ? await service.addFoodItem(food)
+          : await service.addPurchasedFoodItem(food, purchaseId: purchaseId);
+      if (!_isActivePurchaseAccount(uid)) return;
       messenger.showSnackBar(
         SnackBar(
           content: Text(
@@ -399,7 +419,7 @@ class _PantryShellState extends State<_PantryShell> {
           action: SnackBarAction(
             label: 'Edit',
             onPressed: () {
-              if (!_hasActiveAccount) return;
+              if (!_isActivePurchaseAccount(uid)) return;
               Navigator.of(context).push(
                 MaterialPageRoute<void>(
                   builder: (_) => EditFoodScreen(item: saved),
@@ -410,15 +430,18 @@ class _PantryShellState extends State<_PantryShell> {
         ),
       );
     } catch (error) {
-      if (!_hasActiveAccount) return;
+      if (!_isActivePurchaseAccount(uid)) return;
+      final guidance = retry == null
+          ? 'Check Pantry before adding the item again.'
+          : 'Retry to confirm the saved batch.';
       final message = error is PantryException && error.cause == null
           ? '${item.name} was checked off but could not be added to your '
                 'pantry. ${pantryErrorMessage(error)}'
           : '${item.name} was checked off. The Pantry save could not be '
-                'confirmed. Check Pantry before adding the item again.';
-      messenger.showSnackBar(SnackBar(content: Text(message)));
+                'confirmed. $guidance';
+      messenger.showSnackBar(SnackBar(content: Text(message), action: retry));
     } finally {
-      _pendingPantryTransfers.remove(item.id);
+      _pendingPantryTransfers.remove(transfer);
     }
   }
 

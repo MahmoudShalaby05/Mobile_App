@@ -136,11 +136,12 @@ class _FoodItemFormState extends State<FoodItemForm> {
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
+            isExpanded: true,
             initialValue: _unit,
             decoration: const InputDecoration(labelText: 'Unit'),
             items: [
               for (final unit in dropdownValues(pantryUnits, _unit))
-                DropdownMenuItem(value: unit, child: Text(unit)),
+                DropdownMenuItem(value: unit, child: _OptionLabel(unit)),
             ],
             onChanged: _saving
                 ? null
@@ -151,11 +152,18 @@ class _FoodItemFormState extends State<FoodItemForm> {
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
+            isExpanded: true,
             initialValue: _category,
             decoration: const InputDecoration(labelText: 'Category'),
             items: [
-              for (final category in dropdownValues(pantryCategories, _category))
-                DropdownMenuItem(value: category, child: Text(category)),
+              for (final category in dropdownValues(
+                pantryCategories,
+                _category,
+              ))
+                DropdownMenuItem(
+                  value: category,
+                  child: _OptionLabel(category),
+                ),
             ],
             onChanged: _saving
                 ? null
@@ -166,12 +174,18 @@ class _FoodItemFormState extends State<FoodItemForm> {
           ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
+            isExpanded: true,
             initialValue: _location,
             decoration: const InputDecoration(labelText: 'Storage location'),
             items: [
-              for (final location
-                  in dropdownValues(pantryStorageLocations, _location))
-                DropdownMenuItem(value: location, child: Text(location)),
+              for (final location in dropdownValues(
+                pantryStorageLocations,
+                _location,
+              ))
+                DropdownMenuItem(
+                  value: location,
+                  child: _OptionLabel(location),
+                ),
             ],
             onChanged: _saving
                 ? null
@@ -187,14 +201,17 @@ class _FoodItemFormState extends State<FoodItemForm> {
               labelText: 'Expiration date',
               errorText: _expirationError,
             ),
-            child: Row(
+            // Wraps the button under the date when both do not fit on one
+            // line (narrow screens, large text).
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
               children: [
-                Expanded(
-                  child: Text(
-                    _expirationDate == null
-                        ? 'No date selected'
-                        : formatFoodDate(_expirationDate!),
-                  ),
+                Text(
+                  _expirationDate == null
+                      ? 'No date selected'
+                      : formatFoodDate(_expirationDate!),
                 ),
                 TextButton(
                   onPressed: _saving ? null : _pickDate,
@@ -208,9 +225,7 @@ class _FoodItemFormState extends State<FoodItemForm> {
             controller: _notes,
             minLines: 2,
             maxLines: 4,
-            decoration: const InputDecoration(
-              labelText: 'Notes (optional)',
-            ),
+            decoration: const InputDecoration(labelText: 'Notes (optional)'),
           ),
           const SizedBox(height: 24),
           FilledButton(
@@ -221,4 +236,20 @@ class _FoodItemFormState extends State<FoodItemForm> {
       ),
     );
   }
+}
+
+/// A dropdown option that stays on one line, ellipsized when the field is
+/// narrower than the label.
+class _OptionLabel extends StatelessWidget {
+  const _OptionLabel(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    label,
+    maxLines: 1,
+    softWrap: false,
+    overflow: TextOverflow.ellipsis,
+  );
 }

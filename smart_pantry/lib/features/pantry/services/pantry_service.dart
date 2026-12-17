@@ -64,6 +64,15 @@ class PantryDocument {
 abstract class PantryDocumentStore {
   Future<String> add(String uid, Map<String, dynamic> data);
   Future<void> set(String uid, String id, Map<String, dynamic> data);
+
+  /// Writes [data] at [id] only if no document exists there, atomically.
+  /// Returns the document that is stored afterwards: the new one, or the one
+  /// that was already there (which is left untouched).
+  Future<PantryDocument> createIfAbsent(
+    String uid,
+    String id,
+    Map<String, dynamic> data,
+  );
   Future<void> delete(String uid, String id);
   Future<List<PantryDocument>> list(String uid);
   Stream<List<PantryDocument>> watch(String uid);
@@ -96,6 +105,33 @@ class FirestorePantryDocumentStore implements PantryDocumentStore {
   Future<void> set(String uid, String id, Map<String, dynamic> data) async {
     try {
       await _items(uid).doc(id).set(data);
+    } on FirebaseException catch (error) {
+      throw PantryException.fromFirebase(error);
+    } catch (error) {
+      throw PantryException(
+        'Firestore is not available. Connect Firebase before saving pantry items.',
+        cause: error,
+      );
+    }
+  }
+
+  @override
+  Future<PantryDocument> createIfAbsent(
+    String uid,
+    String id,
+    Map<String, dynamic> data,
+  ) async {
+    try {
+      final document = _items(uid).doc(id);
+      return await _firestore.runTransaction((transaction) async {
+        final existing = await transaction.get(document);
+        final existingData = existing.data();
+        if (existing.exists && existingData != null) {
+          return PantryDocument(id: id, data: existingData);
+        }
+        transaction.set(document, data);
+        return PantryDocument(id: id, data: data);
+      });
     } on FirebaseException catch (error) {
       throw PantryException.fromFirebase(error);
     } catch (error) {
@@ -186,10 +222,7 @@ class PantryService {
          store: FirestorePantryDocumentStore(firestore),
        );
 
-  PantryService.fromStore({
-    required this._auth,
-    required this._store,
-  });
+  PantryService.fromStore({required this._auth, required this._store});
 
   final FirebaseAuth _auth;
   final PantryDocumentStore _store;
@@ -213,6 +246,43 @@ class PantryService {
     }
     await _store.set(uid, item.id, payload);
     return FoodItem.fromMap(payload, id: item.id);
+  }
+
+  /// The pantry document ID used for the batch created by one purchase event.
+  static String purchaseDocumentId(String purchaseId) {
+    final id = purchaseId.trim();
+    // Firestore document IDs cannot contain '/' or be '.' or '..'.
+    if (id.isEmpty || id.contains('/') || id == '.' || id == '..') {
+      throw PantryException('Invalid purchase id "$purchaseId".');
+    }
+    return 'purchase_$id';
+  }
+
+  /// Adds the pantry batch for one shopping purchase event, at most once.
+  ///
+  /// [purchaseId] must identify the purchase event itself, not just the
+  /// shopping item: it must stay the same when the transfer is retried (after
+  /// a lost acknowledgement, an app restart or on another device) and differ
+  /// when the same shopping item is bought again later.
+  ///
+  /// The batch is stored at a document ID derived from [purchaseId] and is
+  /// only created if that document does not exist yet, so a retry returns the
+  /// batch saved earlier, including any edits the user made since, instead of
+  /// adding a duplicate or overwriting it. Any ID on [item] is ignored.
+  Future<FoodItem> addPurchasedFoodItem(
+    FoodItem item, {
+    required String purchaseId,
+  }) async {
+    final uid = _uid();
+    final id = purchaseDocumentId(purchaseId);
+    final payload = _payload(
+      item.copyWith(id: id, dateAdded: item.dateAdded ?? DateTime.now()),
+    );
+    final stored = await _store.createIfAbsent(uid, id, payload);
+    final items = _readItems([stored]);
+    // An unreadable earlier document is still the same purchase: report the
+    // batch that was requested rather than writing over it.
+    return items.isEmpty ? FoodItem.fromMap(payload, id: id) : items.single;
   }
 
   Future<List<FoodItem>> getFoodItems() async {
