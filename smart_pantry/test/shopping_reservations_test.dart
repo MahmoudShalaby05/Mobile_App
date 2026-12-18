@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_pantry/features/recipes/recipe.dart';
 import 'package:smart_pantry/features/shopping/shopping_pending_identity.dart';
+import 'package:smart_pantry/features/shopping/shopping_purchase_event.dart';
 import 'package:smart_pantry/features/shopping/shopping_repository.dart';
 import 'package:smart_pantry/models/shopping_item.dart';
 
@@ -20,6 +21,7 @@ class _Store extends Fake implements FirebaseFirestore {
   Completer<void>? barrier;
   int arrivals = 0;
   void Function()? beforeTransaction;
+  void Function(_Tx)? beforeCommit;
 
   @override
   CollectionReference<_Data> collection(String path) => _Collection(this, path);
@@ -34,6 +36,7 @@ class _Store extends Fake implements FirebaseFirestore {
     for (var i = 0; i < maxAttempts; i++) {
       final tx = _Tx(Map.of(docs));
       final result = await action(tx);
+      beforeCommit?.call(tx);
       final gate = barrier;
       if (gate != null && !gate.isCompleted) {
         if (++arrivals == 2) gate.complete();
@@ -83,6 +86,11 @@ class _Doc extends Fake implements DocumentReference<_Data> {
   @override
   String get id => path.split('/').last;
   @override
+  Future<DocumentSnapshot<_Data>> get([GetOptions? options]) async =>
+      store.docs.containsKey(path)
+      ? _Snapshot(path, store.docs[path])
+      : _Missing();
+  @override
   CollectionReference<_Data> collection(String name) =>
       _Collection(store, '$path/$name');
 }
@@ -104,6 +112,8 @@ class _Query extends Fake implements QuerySnapshot<_Data> {
 
 // ignore: subtype_of_sealed_class
 class _Snapshot extends Fake implements QueryDocumentSnapshot<_Data> {
+  @override
+  SnapshotMetadata get metadata => _Metadata();
   _Snapshot(this.path, this.value);
   final String path;
   final _Data? value;
@@ -117,6 +127,8 @@ class _Snapshot extends Fake implements QueryDocumentSnapshot<_Data> {
 
 // ignore: subtype_of_sealed_class
 class _Missing extends Fake implements DocumentSnapshot<_Data> {
+  @override
+  SnapshotMetadata get metadata => _Metadata();
   @override
   bool get exists => false;
   @override
@@ -143,7 +155,11 @@ class _Tx extends Fake implements Transaction {
 
   @override
   Transaction set<T>(DocumentReference<T> ref, T data, [SetOptions? options]) {
-    writes[ref.path] = data as _Data;
+    final fields = {...data as _Data};
+    if (fields['createdAt'] is FieldValue) {
+      fields['createdAt'] = Timestamp.now();
+    }
+    writes[ref.path] = fields;
     return this;
   }
 
@@ -151,7 +167,9 @@ class _Tx extends Fake implements Transaction {
   Transaction update(DocumentReference ref, Map<Object, Object?> data) {
     final updated = {...snapshot[ref.path]!};
     for (final entry in data.entries) {
-      if (entry.value is FieldValue) {
+      if (entry.key == 'completedAt' && entry.value is FieldValue) {
+        updated['completedAt'] = Timestamp.now();
+      } else if (entry.value is FieldValue) {
         updated.remove(entry.key);
       } else {
         updated[entry.key as String] = entry.value;
@@ -173,6 +191,7 @@ void main() {
   late ShoppingRepository a, b;
   const items = 'users/u/shoppingItems';
   const keys = 'users/u/shoppingPendingKeys';
+  const events = 'users/u/shoppingPurchaseEvents';
   String key(String name, [String unit = 'g']) =>
       '$keys/${ShoppingPendingIdentity(name, unit).documentKey}';
   setUp(() {
@@ -351,8 +370,150 @@ void main() {
     expect(await purchase(true), id);
     await a.deleteItem(uid: 'u', itemId: 'a');
     expect(store.docs[key('Rice')]!['itemId'], 'b');
-    expect(store.docs, hasLength(2));
+    expect(
+      store.docs.keys,
+      unorderedEquals(['$items/b', key('Rice'), '$events/$id']),
+    );
   });
+
+  Future<ShoppingPurchaseEvent?> read(String id) =>
+      b.getPurchase(uid: 'u', purchaseId: id, requireActiveSession: () {});
+
+  test(
+    'aborted purchase and event collision leave item and key intact',
+    () async {
+      await add(a, 'a');
+      store.beforeCommit = (tx) {
+        expect(
+          tx.writes.keys,
+          unorderedEquals(['$items/a', key('Rice'), '$events/auto0']),
+        );
+        throw StateError('abort');
+      };
+      await expectLater(purchase(true), throwsStateError);
+      store.beforeCommit = null;
+      expect(store.docs, hasLength(2));
+      store.docs['$events/auto1'] = {'existing': true};
+      await expectLater(purchase(true), throwsStateError);
+      expect(store.docs['$events/auto1'], {'existing': true});
+      expect(store.docs['$items/a']!['isPurchased'], false);
+      expect(store.docs[key('Rice')]!['itemId'], 'a');
+    },
+  );
+
+  test('retry uses committed data and one ID, history survives repurchase and deletion', () async {
+    await add(a, 'a');
+    store.beforeCommit = (tx) {
+      expect(tx.writes.containsKey('$events/auto0'), isTrue);
+      store.docs['$items/a'] = {...store.docs['$items/a']!, 'quantity': 7};
+      store.beforeCommit = null;
+    };
+    final id = (await purchase(true))!;
+    expect(store.retries, 1);
+    expect(id, 'auto0');
+    expect(await purchase(true), id);
+    expect(store.docs.keys, unorderedEquals(['$items/a', '$events/$id']));
+    expect(store.docs['$items/a']!['purchaseId'], id);
+    b = ShoppingRepository(
+      firestore: store,
+      auth: FakeFirebaseAuth(FakeAuthUser('u')),
+    );
+    final event = (await read(id))!;
+    expect(event.item.quantity, 7);
+    expect(event.item.name, 'Rice');
+    expect(event.item.unit, 'g');
+    expect(event.item.id, 'a');
+    expect(event.status, ShoppingPurchaseStatus.pending);
+    await purchase(false);
+    expect(store.docs[key('Rice')]!['itemId'], 'a');
+    final next = (await purchase(true))!;
+    expect(next, isNot(id));
+    await a.deleteItem(uid: 'u', itemId: 'a');
+    expect(store.docs.keys, unorderedEquals(['$events/$id', '$events/$next']));
+  });
+
+  test(
+    'legacy purchases stay unknown and event reads enforce account and session',
+    () async {
+      store.docs['$items/a'] = {
+        'name': 'Rice',
+        'unit': 'g',
+        'quantity': 1,
+        'isPurchased': true,
+      };
+      expect(await purchase(true), isNull);
+      store.docs['$items/a']!['purchaseId'] = 'legacy';
+      expect(await purchase(true), 'legacy');
+      expect(await read('legacy'), isNull);
+      expect(store.docs, hasLength(1));
+      await expectLater(
+        a.getPurchase(
+          uid: 'other',
+          purchaseId: 'legacy',
+          requireActiveSession: () {},
+        ),
+        throwsStateError,
+      );
+      var checks = 0;
+      await expectLater(
+        a.getPurchase(
+          uid: 'u',
+          purchaseId: 'legacy',
+          requireActiveSession: () {
+            if (++checks == 2) throw StateError('logout');
+          },
+        ),
+        throwsStateError,
+      );
+    },
+  );
+
+  test(
+    'retryable failure is sanitized and completion remains terminal',
+    () async {
+      await add(a, 'a');
+      final id = (await purchase(true))!;
+      Future<void> failTransfer() => a.recordPurchaseFailure(
+        uid: 'u',
+        purchaseId: id,
+        failure: ShoppingPurchaseFailure.timeout,
+        requireActiveSession: () {},
+      );
+      await failTransfer();
+      expect((await read(id))!.failure, ShoppingPurchaseFailure.timeout);
+      final path = 'users/u/pantryItems/purchase_$id';
+      await store.runTransaction<void>((tx) async {
+        final batch = _Doc(store, path);
+        await tx.get(batch);
+        final event = await a.stagePurchaseCompletion(
+          transaction: tx,
+          uid: 'u',
+          purchaseId: id,
+          requireActiveSession: () {},
+        );
+        tx.set(batch, {'name': event!.item.name});
+      });
+      store.docs.remove(path);
+      await failTransfer();
+      final done = (await read(id))!;
+      expect(done.status, ShoppingPurchaseStatus.completed);
+      expect(done.failure, isNull);
+      expect(done.pantryItemId, 'purchase_$id');
+      expect(done.completedAt, isNotNull);
+      expect(
+        await store.runTransaction(
+          (tx) => a.stagePurchaseCompletion(
+            transaction: tx,
+            uid: 'u',
+            purchaseId: id,
+            requireActiveSession: () {},
+          ),
+        ),
+        isNull,
+      );
+      expect(store.docs.containsKey(path), false);
+    },
+  );
 
   test('deleting malformed item never releases another owner', () async {
     await add(a, 'a');

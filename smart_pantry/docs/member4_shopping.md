@@ -528,3 +528,140 @@ The Shopping List frontend and backend implementation is complete.
 The authenticated application integration has been successfully verified in the tested scenarios.
 
 The integration corrections and supporting documentation are ready for final Git delivery and team review.
+
+## 18. M4-03 durable purchase contract
+
+**Integration status.** Shopping records intent. Pantry and the shell still use
+the existing `ValueChanged<ShoppingItem>? onPurchased` callback. It can insert
+a batch without completing an event. No recovery worker is enabled. A pending
+event from this period can therefore represent a purchase already transferred
+and subsequently consumed. Never automatically replay these events.
+
+### Storage and lifecycle
+
+The event path is `users/{uid}/shoppingPurchaseEvents/{purchaseId}`.
+The two IDs come from the path. Shopping allocates the existing Firestore auto
+ID once outside the transaction callback. A false-to-true transition checks
+that the event is absent, reads the reservation, then atomically updates
+`shoppingItems/{shoppingItemId}`, releases only its owned `shoppingPendingKeys`
+document and creates the event from the transaction's Shopping snapshot.
+
+| Field | Firestore type | Contract |
+|---|---|---|
+| schemaVersion | integer | Required, 1 |
+| shoppingItemId | string | Required original item ID |
+| name, unit | string each | Required nonblank original display values |
+| quantity | number | Required positive finite original quantity |
+| createdAt | timestamp | Required server creation time |
+| status | string | Required, pending, retryableFailure or completed |
+| lastErrorCode | string | Required only for retryableFailure, one of unavailable, timeout, interrupted |
+| completedAt | timestamp | Required only for completed, server completion time |
+| pantryItemId | string | Required only for completed, `purchase_<purchaseId>` |
+
+All fields other than status and its conditional fields are immutable.
+Pending and retryableFailure can move to retryableFailure or completed.
+Completion clears lastErrorCode and is terminal. Never persist raw errors.
+The event exposes `uid`, `purchaseId`, `item` (a purchased ShoppingItem),
+`createdAt`, `status`, `failure`, `completedAt` and `pantryItemId`. Dates are UTC.
+
+Repeated checks preserve the stored ID, including null on legacy items.
+Unchecking clears the item's ID. Deleting or editing Shopping items never
+changes history. A genuine repurchase gets a new ID. Never backfill a missing
+event from a checked item or infer transfer status from a missing Pantry batch.
+
+### Public Dart API
+
+`lib/features/shopping/shopping_purchase_event.dart` defines
+`ShoppingPurchaseStatus { pending, retryableFailure, completed }` and
+`ShoppingPurchaseFailure { unavailable, timeout, interrupted }`.
+In `lib/providers/shopping_providers.dart`, watch
+`pendingShoppingPurchasesProvider` for `AsyncValue<List<ShoppingPurchaseEvent>?>`.
+Null means signed out. An empty list means no outstanding events in a confirmed
+snapshot. Loading or error is unknown. Cached snapshots and pending local writes
+are skipped. Do not treat the last snapshot as authority to apply a transfer.
+
+Use `shoppingMutationControllerProvider(session)` for these methods.
+
+```dart
+Future<String?> setPurchased({required String itemId, required bool isPurchased});
+Future<ShoppingPurchaseEvent?> getPurchase({required String purchaseId});
+Future<void> recordPurchaseFailure({
+  required String purchaseId, required ShoppingPurchaseFailure failure,
+});
+Future<ShoppingPurchaseEvent?> stagePurchaseCompletion({
+  required Transaction transaction, required String purchaseId,
+});
+```
+
+The underlying `ShoppingRepository` in
+`lib/features/shopping/shopping_repository.dart` exposes these signatures.
+
+```dart
+Future<String?> setPurchased({
+  required String uid, required String itemId, required bool isPurchased,
+  void Function()? requireActiveSession,
+});
+Stream<List<ShoppingPurchaseEvent>> watchPendingPurchases({
+  required String uid, required void Function() requireActiveSession,
+});
+Future<ShoppingPurchaseEvent?> getPurchase({
+  required String uid, required String purchaseId,
+  required void Function() requireActiveSession,
+});
+Future<void> recordPurchaseFailure({
+  required String uid, required String purchaseId,
+  required ShoppingPurchaseFailure failure,
+  required void Function() requireActiveSession,
+});
+Future<ShoppingPurchaseEvent?> stagePurchaseCompletion({
+  required Transaction transaction, required String uid,
+  required String purchaseId, required void Function() requireActiveSession,
+});
+```
+
+The guard must throw for a disposed or obsolete session. Use the controller
+to supply it. Authentication must also match the UID. A server lookup returns
+null for a missing event. Failure recording and staging reject missing events.
+Invalid data raises FormatException. Do not turn lookup or permission errors
+into an empty result. A late failure on a completed event is a no-op.
+
+### Layla's Pantry transaction
+
+1. Use the same authenticated Firestore instance and captured Shopping session.
+   Read `users/{uid}/pantryItems/purchase_<purchaseId>` and all other Pantry
+   inputs inside the transaction before staging any writes. Current
+   `PantryService.purchaseDocumentId` uses an underscore. The older
+   `origin/Pantry_feature` used a hyphen. Confirm the canonical path and
+   reconcile any alternate historical IDs before enabling recovery.
+2. Call `controller.stagePurchaseCompletion(transaction: tx, purchaseId: id)`
+   for the final read. Null means completed. Return without writing anything,
+   even if the batch was subsequently deleted. Otherwise the returned event
+   contains the original snapshot and completion is staged in this transaction.
+3. Confirm a known matching batch without overwriting edits, or create the
+   intended batch from `event.item` using the purchase date for shelf life.
+   Only create when the coordinated handover proves this event eligible.
+   Throw on uncertainty, invalid input or session loss so the transaction
+   aborts. Never catch an error and commit only the staged completion.
+4. Do not call the current standalone `addPurchasedFoodItem` inside this
+   transaction. It starts a separate write. Allow transaction retries and
+   publish success only after commit. A completed event survives batch deletion.
+
+### Member 1 and Firebase handover
+
+- Keep the controller listened to during the operation. Bind work to session
+  identity and UID, cancel on account change and suppress obsolete results.
+  Recheck the event inside every transaction. Deduplicate concurrent UI actions
+  and use bounded retry or explicit user retry. Show pending separately from
+  confirmed transfers. Never recheck the Shopping item to retry.
+- Retire the old callback writer and its retry actions before enabling a new
+  writer. Agree on a reliable cutover marker or new schema version for eligible
+  events, including older deployed clients. Review ambiguous historical and
+  transition-period purchases manually. No exactly-once effect is guaranteed
+  during the current callback period.
+- The Firebase owner must review, test and deploy the event rules before
+  releasing the client. Creation checks the Shopping transition, completion
+  requires the canonical batch after commit, and client deletion is denied.
+  Existing Shopping write permissions remain unchanged, so old or direct
+  writers can still omit events. Agree on receipt retention and include
+  events and pending keys in privileged account cleanup. Parent deletion
+  alone does not clear subcollections. No deployment or cleanup is automatic.

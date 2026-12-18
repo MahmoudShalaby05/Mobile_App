@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smart_pantry/features/shopping/shopping_purchase_event.dart';
 import 'package:smart_pantry/features/shopping/shopping_repository.dart';
 import 'package:smart_pantry/models/shopping_item.dart';
 import 'package:smart_pantry/providers/firebase_providers.dart';
@@ -50,6 +52,19 @@ class _TestShoppingStream {
 /// Each watchItems call creates a separate stream so that tests
 /// can verify subscription isolation, cancellation and recovery.
 class _TestShoppingRepository extends Fake implements ShoppingRepository {
+  final events = <StreamController<List<ShoppingPurchaseEvent>>>[];
+
+  @override
+  Stream<List<ShoppingPurchaseEvent>> watchPendingPurchases({
+    required String uid,
+    required void Function() requireActiveSession,
+  }) {
+    requireActiveSession();
+    final stream = StreamController<List<ShoppingPurchaseEvent>>();
+    events.add(stream);
+    return stream.stream;
+  }
+
   final List<_TestShoppingStream> subscriptions = [];
   final List<String> allocatedItemUids = [];
   final List<String> addedItemUids = [];
@@ -116,6 +131,69 @@ const _milk = ShoppingItem('milk-1', 'Milk', 1, 'L');
 const _rice = ShoppingItem('rice-1', 'Rice', 500, 'g');
 
 void main() {
+  test(
+    'pending purchases drop old events on switch and same-UID login',
+    () async {
+      final auth = StreamController<User?>();
+      final repo = _TestShoppingRepository();
+      final container = ProviderContainer(
+        overrides: [
+          authStateProvider.overrideWith((ref) => auth.stream),
+          shoppingRepositoryProvider.overrideWithValue(repo),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        await auth.close();
+        for (final stream in repo.events) {
+          await stream.close();
+        }
+      });
+      final pending = container.listen(
+        pendingShoppingPurchasesProvider,
+        (_, _) {},
+      );
+      Future<void> pump() async {
+        await Future<void>.delayed(Duration.zero);
+        await container.pump();
+      }
+
+      auth.add(_TestUser('a'));
+      await pump();
+      final first = repo.events.single;
+      final event = ShoppingPurchaseEvent.fromFirestore(
+        uid: 'a',
+        purchaseId: 'p',
+        data: {
+          'schemaVersion': 1,
+          'shoppingItemId': 'milk',
+          'quantity': 1,
+          'unit': 'L',
+          'name': 'Milk',
+          'createdAt': Timestamp.now(),
+          'status': 'pending',
+        },
+      );
+      first.add([event]);
+      await pump();
+      expect(pending.read().requireValue!.single.uid, 'a');
+      auth.add(_TestUser('b'));
+      await pump();
+      expect(pending.read().hasValue, isFalse);
+      first.add([event]);
+      repo.events.last.add([]);
+      await pump();
+      expect(pending.read().requireValue, isEmpty);
+      auth.add(null);
+      await pump();
+      expect(pending.read().requireValue, isNull);
+      auth.add(_TestUser('a'));
+      await pump();
+      expect(pending.read().hasValue, isFalse);
+      expect(repo.events, hasLength(3));
+    },
+  );
+
   group('ShoppingSession', () {
     test('stores the supplied user ID', () {
       final session = ShoppingSession(uid: 'user-a');

@@ -1,6 +1,8 @@
+import 'package:cloud_firestore/cloud_firestore.dart' show Transaction;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../features/recipes/recipe.dart';
+import '../features/shopping/shopping_purchase_event.dart';
 import '../features/shopping/shopping_repository.dart';
 import '../models/shopping_item.dart';
 import 'firebase_providers.dart';
@@ -93,6 +95,39 @@ final shoppingItemsProvider = StreamProvider.autoDispose
 
       return repository.watchItems(session.uid);
     }, retry: _shoppingItemsRetry);
+
+final _sessionPurchases = StreamProvider.autoDispose
+    .family<List<ShoppingPurchaseEvent>, ShoppingSession>((ref, session) {
+      final repository = ref.watch(shoppingRepositoryProvider);
+      return repository.watchPendingPurchases(
+        uid: session.uid,
+        requireActiveSession: () {
+          if (!ref.mounted ||
+              !_isShoppingSessionActive(
+                ref.read(shoppingSessionProvider),
+                session,
+              )) {
+            throw const ShoppingSessionInactiveException();
+          }
+        },
+      );
+    }, retry: _shoppingItemsRetry);
+
+/// Observe only the current session. Never carry the previous session's
+/// AsyncValue through an auth refresh, even when the UID is unchanged.
+final pendingShoppingPurchasesProvider =
+    Provider.autoDispose<AsyncValue<List<ShoppingPurchaseEvent>?>>((ref) {
+      final state = ref.watch(shoppingSessionProvider);
+      return state.when(
+        skipLoadingOnRefresh: false,
+        skipLoadingOnReload: false,
+        loading: () => const AsyncLoading(),
+        error: (error, stack) => AsyncError(error, stack),
+        data: (session) => session == null
+            ? const AsyncData(null)
+            : ref.watch(_sessionPurchases(session)),
+      );
+    });
 
 /// Exposes the current authenticated user's Shopping List.
 ///
@@ -269,6 +304,47 @@ class ShoppingMutationController {
       );
     });
     return purchaseId;
+  }
+
+  Future<ShoppingPurchaseEvent?> getPurchase({
+    required String purchaseId,
+  }) async {
+    _requireActiveSession();
+    final event = await _repository.getPurchase(
+      uid: _session.uid,
+      purchaseId: purchaseId,
+      requireActiveSession: _requireActiveSession,
+    );
+    _requireActiveSession();
+    return event;
+  }
+
+  Future<void> recordPurchaseFailure({
+    required String purchaseId,
+    required ShoppingPurchaseFailure failure,
+  }) => _runMutation(
+    () => _repository.recordPurchaseFailure(
+      uid: _session.uid,
+      purchaseId: purchaseId,
+      failure: failure,
+      requireActiveSession: _requireActiveSession,
+    ),
+  );
+
+  /// Call only inside Pantry's transaction after reading the batch.
+  Future<ShoppingPurchaseEvent?> stagePurchaseCompletion({
+    required Transaction transaction,
+    required String purchaseId,
+  }) async {
+    _requireActiveSession();
+    final event = await _repository.stagePurchaseCompletion(
+      transaction: transaction,
+      uid: _session.uid,
+      purchaseId: purchaseId,
+      requireActiveSession: _requireActiveSession,
+    );
+    _requireActiveSession();
+    return event;
   }
 
   /// Adds missing recipe ingredients to the authenticated

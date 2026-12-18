@@ -8,6 +8,7 @@ import '../../models/shopping_item.dart';
 import '../recipes/recipe.dart';
 import 'shopping_item_firestore.dart';
 import 'shopping_pending_identity.dart';
+import 'shopping_purchase_event.dart';
 
 class ShoppingListSnapshot {
   final List<ShoppingItem> items;
@@ -438,6 +439,129 @@ class ShoppingRepository {
     return _shoppingCollection(uid).doc().id;
   }
 
+  CollectionReference<Map<String, dynamic>> _events(String uid) {
+    validateDocumentId(uid);
+    return _firestore
+        .collection('users')
+        .doc(uid)
+        .collection('shoppingPurchaseEvents');
+  }
+
+  ShoppingPurchaseEvent _decodeEvent(
+    String uid,
+    DocumentSnapshot<Map<String, dynamic>> doc,
+  ) => ShoppingPurchaseEvent.fromFirestore(
+    uid: uid,
+    purchaseId: doc.id,
+    data: doc.data()!,
+  );
+
+  /// Committed server snapshots only. A cached pending event may already be
+  /// completed on another device. This stream never triggers a transfer.
+  Stream<List<ShoppingPurchaseEvent>> watchPendingPurchases({
+    required String uid,
+    required void Function() requireActiveSession,
+  }) async* {
+    _requireAuthenticatedUser(uid, requireActiveSession: requireActiveSession);
+    final query = _events(uid).where(
+      'status',
+      whereIn: [
+        ShoppingPurchaseStatus.pending.name,
+        ShoppingPurchaseStatus.retryableFailure.name,
+      ],
+    );
+    await for (final snapshot in query.snapshots(
+      includeMetadataChanges: true,
+    )) {
+      _requireAuthenticatedUser(
+        uid,
+        requireActiveSession: requireActiveSession,
+      );
+      if (snapshot.metadata.isFromCache || snapshot.metadata.hasPendingWrites) {
+        continue;
+      }
+      yield List.unmodifiable(
+        snapshot.docs.map((doc) => _decodeEvent(uid, doc)),
+      );
+    }
+  }
+
+  /// Missing means unknown transfer history, never permission to replay.
+  Future<ShoppingPurchaseEvent?> getPurchase({
+    required String uid,
+    required String purchaseId,
+    required void Function() requireActiveSession,
+  }) async {
+    _requireAuthenticatedUser(uid, requireActiveSession: requireActiveSession);
+    validateDocumentId(purchaseId);
+    final doc = await _events(uid)
+        .doc(purchaseId)
+        .get(const GetOptions(source: Source.server));
+    _requireAuthenticatedUser(uid, requireActiveSession: requireActiveSession);
+    if (doc.metadata.hasPendingWrites || doc.metadata.isFromCache) {
+      throw StateError('Purchase event is not synchronized.');
+    }
+    return doc.exists ? _decodeEvent(uid, doc) : null;
+  }
+
+  Future<void> recordPurchaseFailure({
+    required String uid,
+    required String purchaseId,
+    required ShoppingPurchaseFailure failure,
+    required void Function() requireActiveSession,
+  }) {
+    validateDocumentId(purchaseId);
+    return _runMutation(uid, () async {
+      final ref = _events(uid).doc(purchaseId);
+      await _firestore.runTransaction<void>((tx) async {
+        _requireAuthenticatedUser(
+          uid,
+          requireActiveSession: requireActiveSession,
+        );
+        final doc = await tx.get(ref);
+        _requireAuthenticatedUser(
+          uid,
+          requireActiveSession: requireActiveSession,
+        );
+        if (!doc.exists) throw StateError('Missing Shopping purchase event.');
+        if (_decodeEvent(uid, doc).status == ShoppingPurchaseStatus.completed) {
+          return;
+        }
+        tx.update(ref, {
+          'status': ShoppingPurchaseStatus.retryableFailure.name,
+          'lastErrorCode': failure.name,
+        });
+      });
+    }, requireActiveSession: requireActiveSession);
+  }
+
+  /// Pantry must read its deterministic batch first. This final read stages
+  /// completion in the caller's transaction. Null means already completed.
+  /// For a returned event, apply/confirm its batch in this same transaction
+  /// or throw to abort. Never use this as a standalone acknowledgement.
+  Future<ShoppingPurchaseEvent?> stagePurchaseCompletion({
+    required Transaction transaction,
+    required String uid,
+    required String purchaseId,
+    required void Function() requireActiveSession,
+  }) async {
+    _requireAuthenticatedUser(uid, requireActiveSession: requireActiveSession);
+    validateDocumentId(purchaseId);
+    final ref = _events(uid).doc(purchaseId);
+    final doc = await transaction.get(ref);
+    _requireAuthenticatedUser(uid, requireActiveSession: requireActiveSession);
+    if (!doc.exists) throw StateError('Missing Shopping purchase event.');
+    final event = _decodeEvent(uid, doc);
+    if (event.status == ShoppingPurchaseStatus.completed) return null;
+    transaction.update(ref, {
+      'status': ShoppingPurchaseStatus.completed.name,
+      'pantryItemId': 'purchase_$purchaseId',
+      'completedAt': FieldValue.serverTimestamp(),
+      'lastErrorCode': FieldValue.delete(),
+    });
+    return event;
+  }
+
   Future<void> addItem({
     required String uid,
     required String itemId,
@@ -643,6 +767,13 @@ class ShoppingRepository {
         }
 
         if (isPurchased) {
+          final event = _events(uid).doc(newPurchaseId!);
+          final existingEvent = await transaction.get(event);
+          requireActiveUser();
+          if (existingEvent.exists) {
+            throw StateError('Shopping purchase ID already exists.');
+          }
+          final pending = ShoppingPurchaseEvent.pendingData(existingItem);
           final oldKey = await _ownedKey(
             transaction,
             uid,
@@ -652,6 +783,7 @@ class ShoppingRepository {
           );
           requireActiveUser();
           if (oldKey != null) transaction.delete(oldKey);
+          transaction.set(event, pending);
         } else {
           final identity = ShoppingPendingIdentity(
             existingItem.name,

@@ -37,6 +37,50 @@ service cloud.firestore {
         allow read, write: if isOwner(uid);
       }
 
+      match /shoppingPurchaseEvents/{purchaseId} {
+        // Dart trim: Unicode separators, TAB through CR, NEL and BOM.
+        function nonblank(value) {
+          return value is string &&
+            !value.matches('[\\x09-\\x0D\\x85\\p{Z}\\x{FEFF}]*');
+        }
+
+        function validPurchase(data) {
+          let previous = get(/databases/$(database)/documents/users/$(uid)/shoppingItems/$(data.shoppingItemId)).data;
+          let item = getAfter(/databases/$(database)/documents/users/$(uid)/shoppingItems/$(data.shoppingItemId)).data;
+          return data.keys().hasOnly(['schemaVersion', 'shoppingItemId', 'name',
+                   'quantity', 'unit', 'createdAt', 'status']) &&
+            previous.isPurchased == false &&
+            data.schemaVersion is int && data.schemaVersion == 1 && data.status == 'pending' &&
+            nonblank(data.name) && nonblank(data.unit) &&
+            data.quantity is number && data.quantity > 0 &&
+            // Only finite numbers subtract from themselves to give zero.
+            data.quantity - data.quantity == 0 &&
+            data.createdAt == request.time &&
+            item.isPurchased == true && item.purchaseId == purchaseId &&
+            data.name == item.name && data.unit == item.unit &&
+            data.quantity == item.quantity;
+        }
+
+        function validTransition(data) {
+          let changed = data.diff(resource.data).affectedKeys();
+          let batch = 'purchase_' + purchaseId;
+          return resource.data.status in ['pending', 'retryableFailure'] && (
+            (data.status == 'retryableFailure' &&
+             changed.hasOnly(['status', 'lastErrorCode']) &&
+             data.lastErrorCode in ['unavailable', 'timeout', 'interrupted']) ||
+            (data.status == 'completed' &&
+             changed.hasOnly(['status', 'completedAt', 'pantryItemId', 'lastErrorCode']) &&
+             !('lastErrorCode' in data) && data.completedAt == request.time &&
+             data.pantryItemId == batch &&
+             existsAfter(/databases/$(database)/documents/users/$(uid)/pantryItems/$(batch)))
+          );
+        }
+
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && validPurchase(request.resource.data);
+        allow update: if isOwner(uid) && validTransition(request.resource.data);
+      }
+
       match /mealPlans/{planId} {
         allow read, write: if isOwner(uid);
       }
