@@ -57,7 +57,25 @@ class MemoryPantryDocumentStore implements PantryDocumentStore {
     _emit(uid);
   }
 
+  final _completedPurchases = <(String, String)>{};
+
   @override
+  Future<PantryDocument> createPurchaseBatch(
+    String uid,
+    String purchaseId,
+    Map<String, dynamic> data,
+  ) async {
+    final id = PantryService.purchaseDocumentId(purchaseId);
+    if (_completedPurchases.contains((uid, purchaseId)) &&
+        _db[uid]?[id] == null) {
+      throw const PantryException(purchaseAlreadyTransferredMessage);
+    }
+    final stored = await createIfAbsent(uid, id, data);
+    _completedPurchases.add((uid, purchaseId));
+    return stored;
+  }
+
+  /// The write behind [createPurchaseBatch]. Override to delay or fail it.
   Future<PantryDocument> createIfAbsent(
     String uid,
     String id,

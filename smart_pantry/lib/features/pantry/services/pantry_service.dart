@@ -5,12 +5,19 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/misc.dart' show ProviderException;
 
 import '../../../models/food_item.dart';
+import '../../shopping/shopping_repository.dart';
 
 /// Shown when Firebase is not configured or initialized on this platform
 /// (for example guest mode on web or desktop). No pantry data is saved.
 const pantryUnavailableMessage =
     'Pantry sync is unavailable on this device. Sign in on a supported '
     'device to save pantry items.';
+
+/// Shown when a purchase that already reached the pantry is transferred again
+/// after its batch was deleted.
+const purchaseAlreadyTransferredMessage =
+    'This purchase was already added to your pantry and has since been '
+    'removed.';
 
 /// User-facing text for any error raised by pantry operations.
 String pantryErrorMessage(Object error) {
@@ -65,12 +72,13 @@ abstract class PantryDocumentStore {
   Future<String> add(String uid, Map<String, dynamic> data);
   Future<void> set(String uid, String id, Map<String, dynamic> data);
 
-  /// Writes [data] at [id] only if no document exists there, atomically.
-  /// Returns the document that is stored afterwards: the new one, or the one
-  /// that was already there (which is left untouched).
-  Future<PantryDocument> createIfAbsent(
+  /// Atomically adds the batch for [purchaseId] and completes its purchase
+  /// event. Returns the stored batch: the new one, or the one that was already
+  /// there (which is left untouched). Throws a [PantryException] when the
+  /// purchase was completed earlier and its batch has been deleted since.
+  Future<PantryDocument> createPurchaseBatch(
     String uid,
-    String id,
+    String purchaseId,
     Map<String, dynamic> data,
   );
   Future<void> delete(String uid, String id);
@@ -79,9 +87,10 @@ abstract class PantryDocumentStore {
 }
 
 class FirestorePantryDocumentStore implements PantryDocumentStore {
-  FirestorePantryDocumentStore(this._firestore);
+  FirestorePantryDocumentStore(this._firestore, this._purchases);
 
   final FirebaseFirestore _firestore;
+  final ShoppingRepository _purchases;
 
   CollectionReference<Map<String, dynamic>> _items(String uid) =>
       _firestore.collection('users').doc(uid).collection('pantryItems');
@@ -116,24 +125,50 @@ class FirestorePantryDocumentStore implements PantryDocumentStore {
   }
 
   @override
-  Future<PantryDocument> createIfAbsent(
+  Future<PantryDocument> createPurchaseBatch(
     String uid,
-    String id,
+    String purchaseId,
     Map<String, dynamic> data,
   ) async {
     try {
+      final id = PantryService.purchaseDocumentId(purchaseId);
       final document = _items(uid).doc(id);
       return await _firestore.runTransaction((transaction) async {
         final existing = await transaction.get(document);
+        // The last read. It rejects an account change, and stages completion
+        // unless the purchase is already completed.
+        final event = await _purchases.stagePurchaseCompletion(
+          transaction: transaction,
+          uid: uid,
+          purchaseId: purchaseId,
+          requireActiveSession: () {},
+        );
         final existingData = existing.data();
         if (existing.exists && existingData != null) {
           return PantryDocument(id: id, data: existingData);
         }
+        if (event == null) {
+          throw const PantryException(purchaseAlreadyTransferredMessage);
+        }
         transaction.set(document, data);
         return PantryDocument(id: id, data: data);
       });
+    } on PantryException {
+      rethrow;
     } on FirebaseException catch (error) {
       throw PantryException.fromFirebase(error);
+    } on StateError catch (error) {
+      // No event for this purchase, or the account changed.
+      throw PantryException(
+        'This purchase could not be verified. Check your pantry before adding '
+        'the item.',
+        cause: error,
+      );
+    } on FormatException catch (error) {
+      throw PantryException(
+        'This purchase record cannot be read.',
+        cause: error,
+      );
     } catch (error) {
       throw PantryException(
         'Firestore is not available. Connect Firebase before saving pantry items.',
@@ -219,7 +254,10 @@ class PantryService {
     required FirebaseFirestore firestore,
   }) : this.fromStore(
          auth: auth,
-         store: FirestorePantryDocumentStore(firestore),
+         store: FirestorePantryDocumentStore(
+           firestore,
+           ShoppingRepository(firestore: firestore, auth: auth),
+         ),
        );
 
   PantryService.fromStore({required this._auth, required this._store});
@@ -237,7 +275,7 @@ class PantryService {
 
   Future<FoodItem> addFoodItem(FoodItem item) async {
     final uid = _uid();
-    final payload = _payload(
+    final payload = payloadFor(
       item.copyWith(dateAdded: item.dateAdded ?? DateTime.now()),
     );
     if (item.id.trim().isEmpty) {
@@ -265,20 +303,25 @@ class PantryService {
   /// a lost acknowledgement, an app restart or on another device) and differ
   /// when the same shopping item is bought again later.
   ///
-  /// The batch is stored at a document ID derived from [purchaseId] and is
-  /// only created if that document does not exist yet, so a retry returns the
-  /// batch saved earlier, including any edits the user made since, instead of
-  /// adding a duplicate or overwriting it. Any ID on [item] is ignored.
+  /// The batch is stored at a document ID derived from [purchaseId] and
+  /// commits together with the completion of that purchase's Shopping event. A
+  /// retry returns the batch saved earlier, including any edits the user made
+  /// since. If the user has deleted that batch, a retry throws a
+  /// [PantryException] instead of bringing it back. Any ID on [item] is
+  /// ignored.
+  ///
+  /// This runs its own transaction. To join an existing one, use
+  /// `PantryPurchaseTransfer.stage`.
   Future<FoodItem> addPurchasedFoodItem(
     FoodItem item, {
     required String purchaseId,
   }) async {
     final uid = _uid();
     final id = purchaseDocumentId(purchaseId);
-    final payload = _payload(
+    final payload = payloadFor(
       item.copyWith(id: id, dateAdded: item.dateAdded ?? DateTime.now()),
     );
-    final stored = await _store.createIfAbsent(uid, id, payload);
+    final stored = await _store.createPurchaseBatch(uid, purchaseId, payload);
     final items = _readItems([stored]);
     // An unreadable earlier document is still the same purchase: report the
     // batch that was requested rather than writing over it.
@@ -295,7 +338,7 @@ class PantryService {
     if (item.id.trim().isEmpty) {
       throw const PantryException('Cannot update a food item without an id.');
     }
-    final payload = _payload(item);
+    final payload = payloadFor(item);
     await _store.set(uid, item.id, payload);
     return FoodItem.fromMap(payload, id: item.id);
   }
@@ -313,9 +356,13 @@ class PantryService {
     return _store.watch(uid).map(_readItems);
   }
 
+  /// Reads one document like the pantry list does, or null if it is unreadable.
+  static FoodItem? readDocument(PantryDocument document) =>
+      _readItems([document]).firstOrNull;
+
   /// Validates [item] through the shared model and reports problems as
   /// [PantryException] so callers handle a single error type.
-  static Map<String, dynamic> _payload(FoodItem item) {
+  static Map<String, dynamic> payloadFor(FoodItem item) {
     try {
       return item.toMap();
     } on FormatException catch (error) {

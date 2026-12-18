@@ -14,6 +14,11 @@ import '../widgets/storage_location_filter.dart';
 import 'add_food_screen.dart';
 import 'edit_food_screen.dart';
 
+const _sortLabels = {
+  PantrySort.name: 'Name A–Z',
+  PantrySort.expirationDate: 'Expiration date (earliest first)',
+};
+
 class PantryScreen extends ConsumerWidget {
   const PantryScreen({super.key});
 
@@ -124,17 +129,19 @@ class PantryScreen extends ConsumerWidget {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<PantrySort>(
+                  // Fit the field to the screen instead of the longest label.
+                  // The closed field shortens a long label; the menu wraps it.
+                  isExpanded: true,
+                  itemHeight: null,
                   initialValue: sort,
                   decoration: const InputDecoration(labelText: 'Sort by'),
-                  items: const [
-                    DropdownMenuItem(
-                      value: PantrySort.name,
-                      child: Text('Name A–Z'),
-                    ),
-                    DropdownMenuItem(
-                      value: PantrySort.expirationDate,
-                      child: Text('Expiration date (earliest first)'),
-                    ),
+                  selectedItemBuilder: (_) => [
+                    for (final label in _sortLabels.values)
+                      Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ],
+                  items: [
+                    for (final MapEntry(:key, :value) in _sortLabels.entries)
+                      DropdownMenuItem(value: key, child: Text(value)),
                   ],
                   onChanged: (value) {
                     if (value != null) {

@@ -23,17 +23,7 @@ FoodItem pantryItemForPurchase(
   DateTime? now,
 }) {
   final today = now ?? DateTime.now();
-  final name = normalizeName(purchase.name);
-  FoodItem? previous;
-  for (final item in pantry) {
-    if (normalizeName(item.name) != name) continue;
-    if (previous == null ||
-        (item.dateAdded ?? DateTime(0)).isAfter(
-          previous.dateAdded ?? DateTime(0),
-        )) {
-      previous = item;
-    }
-  }
+  final previous = latestBatchOf(purchase.name, pantry);
 
   var shelfLifeDays = defaultPurchaseShelfLife.inDays;
   final added = previous?.dateAdded;
@@ -58,6 +48,22 @@ FoodItem pantryItemForPurchase(
     ),
     dateAdded: today,
   );
+}
+
+/// The most recently added batch of the food called [foodName], or null.
+FoodItem? latestBatchOf(String foodName, List<FoodItem> pantry) {
+  final name = normalizeName(foodName);
+  FoodItem? latest;
+  for (final item in pantry) {
+    if (normalizeName(item.name) != name) continue;
+    if (latest == null ||
+        (item.dateAdded ?? DateTime(0)).isAfter(
+          latest.dateAdded ?? DateTime(0),
+        )) {
+      latest = item;
+    }
+  }
+  return latest;
 }
 
 DateTime _dateOnly(DateTime date) =>

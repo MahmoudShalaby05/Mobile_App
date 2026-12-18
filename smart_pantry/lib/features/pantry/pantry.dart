@@ -4,6 +4,7 @@
 ///
 /// Providers
 /// - [pantryServiceProvider] → [PantryService]
+/// - [pantryPurchaseTransferProvider] → [PantryPurchaseTransfer]
 /// - [pantryItemsProvider] → `AsyncValue<List<FoodItem>>` (real-time)
 /// - [filteredPantryItemsProvider] → `AsyncValue<List<FoodItem>>`
 /// - [pantrySearchQueryProvider] → `String`
@@ -37,6 +38,7 @@ export 'providers/pantry_provider.dart';
 export 'screens/add_food_screen.dart';
 export 'screens/edit_food_screen.dart';
 export 'screens/pantry_screen.dart';
+export 'services/pantry_purchase_transfer.dart';
 export 'services/pantry_service.dart';
 export 'widgets/category_filter.dart';
 export 'widgets/empty_pantry_state.dart';

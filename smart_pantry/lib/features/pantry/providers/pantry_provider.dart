@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../models/food_item.dart';
 import '../../../providers/firebase_providers.dart';
 import '../pantry_query.dart';
+import '../services/pantry_purchase_transfer.dart';
 import '../services/pantry_service.dart';
 
 /// Firestore-backed pantry API scoped to the signed-in user.
@@ -10,6 +11,15 @@ final pantryServiceProvider = Provider<PantryService>((ref) {
   return PantryService(
     auth: ref.watch(firebaseAuthProvider),
     firestore: ref.watch(firestoreProvider),
+  );
+});
+
+/// Moves recorded Shopping purchases into the pantry, safe to retry after an
+/// app restart. See [PantryPurchaseTransfer].
+final pantryPurchaseTransferProvider = Provider<PantryPurchaseTransfer>((ref) {
+  return PantryPurchaseTransfer(
+    firestore: ref.watch(firestoreProvider),
+    pantry: ref.watch(pantryServiceProvider),
   );
 });
 
