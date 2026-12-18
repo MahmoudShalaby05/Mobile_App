@@ -37,6 +37,15 @@ List<String> cardNames(WidgetTester tester) => [
     card.entry.item.name,
 ];
 
+void setPhoneLayout(WidgetTester tester, Size size, double textScale) {
+  tester.view
+    ..physicalSize = size
+    ..devicePixelRatio = 1;
+  tester.platformDispatcher.textScaleFactorTestValue = textScale;
+  addTearDown(tester.view.reset);
+  addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+}
+
 void main() {
   group('UseFirstPage (guest mode, no ProviderScope)', () {
     testWidgets('lists every item soonest first with status and details', (
@@ -85,6 +94,94 @@ void main() {
       expect(find.byKey(const ValueKey('use-first-caught-up')), findsNothing);
       // No Riverpod, so no reminder banner and no crash.
       expect(find.byType(ReminderStatusBanner), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('long names and all statuses fit at 320 px with 2x text', (
+      tester,
+    ) async {
+      setPhoneLayout(tester, const Size(320, 640), 2);
+      const longName = 'Whole organic milk with an extra long pantry label';
+      final items = [
+        food('expired', 'Yogurt', -1),
+        food('today', 'Spinach', 0, category: 'Produce'),
+        food('soon', longName, 2),
+        food('fresh', 'Rice', 5, category: 'Grains'),
+      ];
+
+      await tester.pumpWidget(
+        page(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: UseFirstPage(items: items),
+          ),
+        ),
+      );
+
+      final name = find.text(longName);
+      final soon = find.byKey(const ValueKey('expiration-item-soon'));
+      final details = find.descendant(
+        of: soon,
+        matching: find.textContaining('Expires in 2 days'),
+      );
+      expect(tester.getSize(name).height, greaterThan(40));
+
+      for (final (item, status) in [
+        (items[0], 'Expired'),
+        (items[1], 'Expires today'),
+        (items[2], 'Expiring soon'),
+        (items[3], 'Fresh'),
+      ]) {
+        final card = find.byKey(ValueKey('expiration-item-${item.id}'));
+        final badge = find.descendant(of: card, matching: find.text(status));
+        await tester.ensureVisible(badge);
+        await tester.pumpAndSettle();
+
+        final cardBounds = tester.getRect(card);
+        final badgeBounds = tester.getRect(badge);
+        expect(badgeBounds.left, greaterThanOrEqualTo(cardBounds.left));
+        expect(badgeBounds.right, lessThanOrEqualTo(cardBounds.right));
+        expect(badgeBounds.bottom, lessThanOrEqualTo(cardBounds.bottom));
+        expect(badgeBounds.top, greaterThanOrEqualTo(0));
+        expect(badgeBounds.bottom, lessThanOrEqualTo(640));
+        expect(tester.getSemantics(badge).label.split('\n'), contains(status));
+        expect(
+          find.descendant(
+            of: card,
+            matching: find.text('2 L · ${item.category}'),
+          ),
+          findsOneWidget,
+        );
+        if (item.id == 'soon') {
+          expect(
+            badgeBounds.top,
+            greaterThan(tester.getBottomLeft(details).dy),
+          );
+        }
+      }
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('status stays beside item details at standard phone size', (
+      tester,
+    ) async {
+      setPhoneLayout(tester, const Size(390, 844), 1);
+      await tester.pumpWidget(
+        page(
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: UseFirstPage(items: [food('soon', 'Milk', 2)]),
+          ),
+        ),
+      );
+
+      final name = find.text('Milk');
+      final badge = find.byType(ExpirationStatusBadge);
+      expect(
+        tester.getTopLeft(badge).dx,
+        greaterThan(tester.getTopRight(name).dx),
+      );
+      expect(tester.getTopLeft(badge).dy, tester.getTopLeft(name).dy);
       expect(tester.takeException(), isNull);
     });
 
@@ -197,6 +294,30 @@ void main() {
       await tester.pumpAndSettle();
       expect(scheduler.settingsOpened, 1);
       expect(scheduler.permissionRequests, 2);
+    });
+
+    testWidgets('notification buttons remain usable at 320 px with 2x text', (
+      tester,
+    ) async {
+      setPhoneLayout(tester, const Size(320, 640), 2);
+      scheduler
+        ..enabled = false
+        ..grantOnRequest = false;
+      await tester.pumpWidget(screen(Stream.value([food('soon', 'Milk', 2)])));
+      await tester.pumpAndSettle();
+
+      final allow = find.widgetWithText(FilledButton, 'Allow notifications');
+      await tester.ensureVisible(allow);
+      await tester.tap(allow);
+      await tester.pumpAndSettle();
+      final settings = find.widgetWithText(FilledButton, 'Open settings');
+      await tester.ensureVisible(settings);
+      await tester.tap(settings);
+      await tester.pumpAndSettle();
+
+      expect(scheduler.settingsOpened, 1);
+      expect(scheduler.permissionRequests, 2);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('schedules reminders once permission is granted', (

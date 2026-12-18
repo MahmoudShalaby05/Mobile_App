@@ -29,6 +29,7 @@ import 'features/recipes/recipes_feature.dart';
 import 'features/recipes/recipes_page.dart';
 import 'features/shopping/shopping_firestore_page.dart';
 import 'features/shopping/shopping_page.dart';
+import 'features/shopping/shopping_stock.dart';
 import 'models/food_item.dart';
 import 'models/shopping_item.dart';
 import 'providers/firebase_providers.dart';
@@ -349,6 +350,19 @@ class _PantryShellState extends ConsumerState<_PantryShell> {
       widget.user?.uid == uid &&
       widget.auth?.currentUser?.uid == uid;
 
+  void _reportSkippedPantryTransfer(ShoppingItem item) {
+    final user = widget.user;
+    if (user == null || !_isActivePurchaseAccount(user.uid)) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '${item.name} was checked off. Pantry stock was unavailable, '
+          'so the Pantry transfer was skipped.',
+        ),
+      ),
+    );
+  }
+
   Future<void> _addPurchasedToPantry(ShoppingItem item) async {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
@@ -540,6 +554,19 @@ class _PantryShellState extends ConsumerState<_PantryShell> {
             },
           );
         }
+        if (_selected == 3) {
+          final stock = switch (pantry) {
+            AsyncValue(isLoading: true) => const ShoppingStock.loading(),
+            AsyncData(:final value) => ShoppingStock.known(value),
+            _ => const ShoppingStock.unavailable(),
+          };
+          return ShoppingFirestorePage.withStock(
+            stock: stock,
+            onPurchased: stock.isKnown
+                ? _addPurchasedToPantry
+                : _reportSkippedPantryTransfer,
+          );
+        }
         return pantry.when(
           skipLoadingOnRefresh: false,
           skipLoadingOnReload: pantry.retrying,
@@ -654,10 +681,6 @@ class _PantryShellState extends ConsumerState<_PantryShell> {
         consume: (item) => setState(() => _pantry.remove(item)),
       ),
       2 => UseFirstPage(items: pantry),
-      3 when widget.user != null => ShoppingFirestorePage(
-        pantry: pantry,
-        onPurchased: _addPurchasedToPantry,
-      ),
       3 => ShoppingPage(
         items: _shopping,
         pantry: pantry,

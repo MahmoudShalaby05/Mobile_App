@@ -52,12 +52,14 @@ class ExpirationStatusBadge extends StatelessWidget {
           children: [
             Icon(style.icon, size: 16, color: style.foreground),
             const SizedBox(width: 4),
-            Text(
-              status.label,
-              style: TextStyle(
-                color: style.foreground,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
+            Flexible(
+              child: Text(
+                status.label,
+                style: TextStyle(
+                  color: style.foreground,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           ],
@@ -90,48 +92,56 @@ class ExpirationItemCard extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.all(14),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            CircleAvatar(
-              backgroundColor: style.background,
-              foregroundColor: style.foreground,
-              child: Icon(style.icon),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item.name,
-                    style: textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+            // Keep enough width for the details alongside the status.
+            final inlineStatus = constraints.maxWidth >= 280 * textScale;
+            final badge = ExpirationStatusBadge(entry.status);
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  backgroundColor: style.background,
+                  foregroundColor: style.foreground,
+                  child: Icon(style.icon),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.name,
+                        style: textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${quantityLabel(item.quantity)} ${item.unit} · '
+                        '${item.category}',
+                        style: textTheme.bodyMedium,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${formatFoodDate(item.expirationDate)} · '
+                        '${daysRemainingLabel(entry.daysRemaining)}',
+                        style: textTheme.bodyMedium?.copyWith(
+                          color: entry.status == ExpirationStatus.expired
+                              ? clay
+                              : leaf,
+                          fontWeight: urgent ? FontWeight.w700 : null,
+                        ),
+                      ),
+                      if (!inlineStatus) ...[const SizedBox(height: 8), badge],
+                    ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${quantityLabel(item.quantity)} ${item.unit} · '
-                    '${item.category}',
-                    style: textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${formatFoodDate(item.expirationDate)} · '
-                    '${daysRemainingLabel(entry.daysRemaining)}',
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: entry.status == ExpirationStatus.expired
-                          ? clay
-                          : leaf,
-                      fontWeight: urgent ? FontWeight.w700 : null,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            ExpirationStatusBadge(entry.status),
-          ],
+                ),
+                if (inlineStatus) ...[const SizedBox(width: 8), badge],
+              ],
+            );
+          },
         ),
       ),
     );

@@ -29,20 +29,54 @@ For isolated tests, override `firebaseAuthProvider` or `firestoreProvider` in a 
 | Path | Owner | Provider contract |
 | --- | --- | --- |
 | `users/{uid}` | Member 1 | User profile document scoped to the signed-in UID |
-| `users/{uid}/pantryItems/{itemId}` | Member 2 | `pantryProvider` exposes the active user's pantry items as `FoodItem` records |
-| `users/{uid}/settings/notifications` | Member 3 | `expirationProvider` derives Use First and expiration information from active-user pantry data. Notification preferences use the fixed document path. |
-| `users/{uid}/shoppingItems/{itemId}` | Member 4 | `shoppingProvider` exposes the active user's shopping items as `ShoppingItem` records |
-| `users/{uid}/mealPlans/{planId}` | Member 5 | `recipeMatchesProvider` derives recommendations from the recipe catalog and the active user's pantry. Saved meal plans use the meal plan collection. |
+| `users/{uid}/pantryItems/{itemId}` | Member 2 | `pantryItemsProvider` exposes the active user's inventory as `FoodItem` records |
+| `users/{uid}/settings/notifications` | Member 3 | `expirationProvider` derives Use First from active-user Pantry data. The rules reserve this document path. Current reminder scheduling uses local Android notifications. |
+| `users/{uid}/shoppingItems/{itemId}` | Member 4 | `currentShoppingItemsProvider` exposes the active user's Shopping snapshot. `shoppingUnpurchasedCountProvider` supplies Home independently of Pantry. |
+| `users/{uid}/shoppingPendingKeys/{key}` | Member 4 | The candidate rules authorize reservations for a pending Shopping item's normalized identity |
+| `users/{uid}/shoppingPurchaseEvents/{purchaseId}` | Member 4 | The candidate rules authorize durable purchase records and validated state transitions |
+| `users/{uid}/mealPlans/{planId}` | Member 5 | `mealPlanRepositoryProvider(uid)` supplies the user's saved plans. `recipeMatchesProvider` derives recommendations from current Pantry stock. |
 
-The rules deployed to `smart-pantry-10613` on November 28, 2026 allow only the authenticated UID to access the approved documents and collections. The deployed source was verified against this repository's `firestore.rules`. Fetch the profile and notification settings by document path. Query pantry, shopping, and meal plan collections under the user's path. Use the local emulators for automated tests and synthetic fixtures.
+Production still uses the rules approved on November 28, 2026 for `smart-pantry-10613`, ruleset `3746ccac-54a6-4953-91de-59e833bc16ba`. It covers profiles, thumbnail validation, Pantry, Shopping items, notification settings, and meal plans. The repository candidate adds the two Shopping subcollections above while retaining those permissions. An isolated comparison during Phase 07F.2 returned HTTP 403 for an ordinary Shopping add under a copy of the deployed rules and HTTP 200 under the repository candidate.
+
+The candidate uses document lookups for reservations and a single-field purchase status query. The current paths need no new composite index with default indexing. Review and authorize the rules separately, then coordinate rollout with the compatible recovery code and historical-event policy. Use isolated Firebase emulators and synthetic accounts for Shopping write tests. [Firestore indexing](https://firebase.google.com/docs/firestore/query-data/index-overview)
 
 The isolated regression suite checks owner CRUD, collection queries, cross-user and anonymous denial, and denied unapproved paths. It uses Auth emulator session tokens against the Firestore emulator.
 
 Keep the existing model conventions. `FoodItem` and `ShoppingItem` use string IDs, names, units, and double quantities. `FoodItem` carries category, location, and an expiration date. `ShoppingItem` carries purchase state. Existing name normalization trims whitespace, folds case, and collapses internal whitespace. Coordinate ingredient names, compatible units, date semantics, and Firestore field serialization before integrating persistence.
 
+## Shopping stock and purchase handoff
+
+The authenticated shell uses `ShoppingFirestorePage.withStock(stock: ..., onPurchased: ...)`. It supplies `ShoppingStock.loading()` during loading or refresh, `ShoppingStock.unavailable()` after a failed Pantry read, and `ShoppingStock.known(items)` on success, including a genuinely empty list. The existing Shopping session controls list reads and mutations. Pantry recovery updates stock hints in place and Home continues to use the independent Shopping count. Guest Shopping keeps its in-memory list.
+
+A check-off started with unknown stock can finish in Shopping. The shell reports that it skipped the Pantry transfer and offers no retry for that check-off. Known-stock purchases keep the existing legacy transfer and feedback. Full atomic completion and restart recovery are pending Phase 07F.3B.
+
+`pendingShoppingPurchasesProvider` exposes `AsyncValue<List<ShoppingPurchaseEvent>?>`. A signed-out session returns null. A confirmed empty list means there are no outstanding events in that snapshot. Loading and errors mean the result is unknown. The stream skips cached snapshots and snapshots with pending writes.
+
+Use `shoppingMutationControllerProvider(session)` with the current `ShoppingSession` to call these APIs.
+
+```dart
+Future<ShoppingPurchaseEvent?> getPurchase({required String purchaseId});
+Future<void> recordPurchaseFailure({
+  required String purchaseId,
+  required ShoppingPurchaseFailure failure,
+});
+Future<ShoppingPurchaseEvent?> stagePurchaseCompletion({
+  required Transaction transaction,
+  required String purchaseId,
+});
+```
+
+1. **Pantry contract.** Member 2 needs to expose a purchase-batch operation that uses the caller's Firestore transaction and captured session. It must support reading, validating, and staging the canonical batch `users/{uid}/pantryItems/purchase_<purchaseId>`. The current `addPurchasedFoodItem(FoodItem item, {required String purchaseId})` opens its own transaction. The owners still need to agree on the composable signature.
+2. **Atomic completion.** Read the canonical batch and any other Pantry inputs before `stagePurchaseCompletion` performs the final event read and stages its update. Use the returned event's immutable `item` and purchase time for the batch, because the visible Shopping row can be stale. Preserve edits to a confirmed existing batch. Stage the batch and event writes in the same transaction. Abort the transaction on uncertainty, invalid data, or session loss.
+3. **Terminal and concurrent results.** A null staging result means the event is already complete. Treat it as terminal even if its batch was subsequently deleted. Let Firestore retry concurrent transactions and report success only once completion is confirmed. After a lost acknowledgement, check the authoritative event on the server before offering another attempt.
+4. **Recovery and feedback.** Discover outstanding events after restart through the pending provider. An eventual explicit Retry action must use the same purchase ID and capture the active session through the lookup, transaction, and feedback. A disposed or replaced session must not update the next user's UI or data. Use the supported failure codes `unavailable`, `timeout`, and `interrupted` for eligible retryable failures.
+5. **Historical eligibility.** A pending event and a missing batch can describe either a never-transferred purchase or a legacy transfer whose batch was later deleted. Members 2 and 4 must agree on eligibility, cutover, or reconciliation before Member 1 enables recovery. Pending status and a missing document alone are insufficient.
+
+See [Member 4's durable purchase contract](member4_shopping.md#18-m4-03-durable-purchase-contract) and [Firestore transaction ordering](https://firebase.google.com/docs/firestore/manage-data/transactions).
+
 ## Permanent account deletion prerequisites
 
-Account deletion is unavailable in the app. The current Spark project has billing disabled and no approved durable deletion service. The deployed Firestore rules match the repository file and authorize access by UID. They have no mechanism to fence writes while a UID is being deleted.
+Self-service email changes and permanent account deletion remain unavailable. The current Spark project has billing disabled and no approved durable deletion service. The deployed and candidate rules authorize access by UID. Neither version supplies a deletion-time write fence.
 
 ### Cleanup inventory for owner approval
 
@@ -53,7 +87,7 @@ The table lists the approved paths. Feature owners must confirm production recor
 | Member 1 | Firebase Auth identity and `users/{uid}`, including the `profilePictureThumbnail` JPEG Blob. Display name and email also live on the Auth identity. | Confirm the profile schema and any retained deletion-job metadata. Coordinate retries and session invalidation. |
 | Member 2 | `users/{uid}/pantryItems/{itemId}` | Confirm child paths and any import or sync writer that could repopulate pantry records. |
 | Member 3 | `users/{uid}/settings/notifications` is the only approved document in `settings`. | Confirm any additional persisted preferences or scheduled notifications, and how to stop or clear them. |
-| Member 4 | `users/{uid}/shoppingItems/{itemId}` | Confirm child paths and any source that could recreate shopping items. |
+| Member 4 | `users/{uid}/shoppingItems/{itemId}`, `users/{uid}/shoppingPendingKeys/{key}`, and `users/{uid}/shoppingPurchaseEvents/{purchaseId}` | Include all three collections in approved cleanup. Stop writers and recovery before removing reservations and terminal history. |
 | Member 5 | `users/{uid}/mealPlans/{planId}` | Confirm child paths and any retained user-specific recipe or meal plan data outside this path. |
 
 ### Required execution and completion checks
@@ -95,7 +129,7 @@ The debug flag selects a separate named Firebase app and routes both shared prov
 1. Run `flutter pub get` from `smart_pantry` and use a configured Android build or isolated provider overrides for development and tests. The generated client configuration is included. Account access is needed if you regenerate it with FlutterFire.
 2. Watch `ref.watch(authStateProvider)` before starting feature queries. Wait for a signed-in `User` while authentication is settled, then use `user.uid` and obtain the shared Firestore instance with `ref.watch(firestoreProvider)`. Build document and collection references under `users/{uid}` using the table above. Use the local emulators for synthetic data and automated tests.
 3. Key user-scoped providers by UID or rebuild them when the UID changes. Dispose old listeners and invalidate user-scoped caches on logout and account switch. Clear the displayed data while loading the next account and disregard stale in-flight results for the previous UID.
-4. Members 2 and 4 must implement their per-user stores. Member 3 must agree on expiration semantics with Member 2 and connect notification preferences. Member 5 must agree on pantry matching inputs with Member 2 and the shopping handoff with Member 4, then implement meal plan persistence. Coordinate each integration through its feature owner.
+4. Pantry, Use First, Shopping, and Recipes with meal planning already use the shared shell. Coordinate composable purchase completion with Members 2 and 4. Before Android acceptance, verify permission and delivered-notification cleanup, reconnect and session restore, and recipe and meal-plan behavior on an authorized device. Phase 07F.3A verification is automated.
 
 The Firebase plugin modules require Android SDK Platform 34 alongside the app's existing compile SDK. If Kotlin reports that the project and Pub cache have different roots on Windows, build with the project and Pub cache on the same drive.
 
