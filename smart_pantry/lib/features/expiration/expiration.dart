@@ -34,6 +34,7 @@ export 'screens/use_first_screen.dart';
 export 'services/expiration_service.dart';
 export 'services/notification_service.dart'
     show
+        DeliveredReminder,
         ExpirationReminder,
         ExpirationReminderService,
         LocalNotificationReminderScheduler,
@@ -45,7 +46,8 @@ export 'services/notification_service.dart'
         planReminders,
         reminderDaysBefore,
         reminderHour,
-        reminderNotificationId;
+        reminderNotificationId,
+        reminderTag;
 export 'use_first_page.dart';
 export 'widgets/expiration_item_card.dart';
 export 'widgets/reminder_status_banner.dart';

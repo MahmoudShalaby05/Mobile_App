@@ -21,6 +21,21 @@ const maxScheduledReminders = 400;
 /// might schedule in future are never cancelled by expiration sync.
 const _payloadPrefix = 'smart_pantry.expiration.v1';
 
+/// Last field of every payload. Changing it changes every payload, so the next
+/// sync reschedules all pending reminders in the current format. r2 added the
+/// account tag ([reminderTag]).
+const _payloadRevision = 'r2';
+
+/// Android notification channel used only by expiration reminders.
+const _channelId = 'expiration_reminders';
+
+/// Android notification tag naming the account a reminder belongs to.
+///
+/// Android keeps the tag on a notification after it is shown, unlike the
+/// payload, so reminders already in the notification shade can be traced to
+/// their account and removed when that account signs out.
+String reminderTag(String uid) => '$_payloadPrefix|$uid';
+
 /// Stable notification ID for one reminder of one pantry item.
 ///
 /// Derived from the user ID, item ID and reminder offset with 32-bit FNV-1a,
@@ -59,6 +74,9 @@ class ExpirationReminder {
   final String title;
   final String body;
 
+  /// Android notification tag: see [reminderTag].
+  String get tag => reminderTag(uid);
+
   /// Stored with the notification. Any change to the delivery time or text
   /// produces a different payload, which triggers a reschedule.
   String get payload => [
@@ -69,6 +87,7 @@ class ExpirationReminder {
     scheduledAt.toUtc().toIso8601String(),
     title,
     body,
+    _payloadRevision,
   ].join('|');
 }
 
@@ -145,6 +164,29 @@ class ScheduledReminder {
   String get uid => payload.split('|')[1];
 }
 
+/// An expiration reminder already shown in the notification shade.
+///
+/// Delivered reminders are no longer pending, so they must be found and
+/// removed separately.
+class DeliveredReminder {
+  const DeliveredReminder({required this.id, this.tag});
+
+  final int id;
+
+  /// Android notification tag. Null for reminders shown before reminders
+  /// carried an account tag.
+  final String? tag;
+
+  /// Account the reminder belongs to, or null if unknown.
+  String? get uid {
+    const prefix = '$_payloadPrefix|';
+    final tag = this.tag;
+    return tag != null && tag.startsWith(prefix)
+        ? tag.substring(prefix.length)
+        : null;
+  }
+}
+
 /// Platform notification operations used by [ExpirationReminderService].
 abstract class ReminderScheduler {
   /// Whether the app may currently post notifications.
@@ -164,7 +206,14 @@ abstract class ReminderScheduler {
   /// Schedules [reminder], replacing any pending notification with its ID.
   Future<void> schedule(ExpirationReminder reminder);
 
+  /// Cancels the pending reminder with [id].
   Future<void> cancel(int id);
+
+  /// Expiration reminders currently shown in the notification shade.
+  Future<List<DeliveredReminder>> deliveredReminders();
+
+  /// Removes [reminder] from the notification shade.
+  Future<void> dismiss(DeliveredReminder reminder);
 }
 
 /// [ReminderScheduler] backed by `flutter_local_notifications` on Android.
@@ -175,13 +224,14 @@ class LocalNotificationReminderScheduler implements ReminderScheduler {
   final FlutterLocalNotificationsPlugin _plugin;
   Future<void>? _initialized;
 
-  static const _details = NotificationDetails(
+  static NotificationDetails _details(String tag) => NotificationDetails(
     android: AndroidNotificationDetails(
-      'expiration_reminders',
+      _channelId,
       'Expiration reminders',
       channelDescription: 'Reminders before pantry items expire.',
       importance: Importance.high,
       priority: Priority.high,
+      tag: tag,
     ),
   );
 
@@ -243,7 +293,7 @@ class LocalNotificationReminderScheduler implements ReminderScheduler {
       // reminder was planned. A time zone change produces a new payload and
       // a reschedule on the next sync.
       scheduledDate: tz.TZDateTime.from(reminder.scheduledAt, tz.UTC),
-      notificationDetails: _details,
+      notificationDetails: _details(reminder.tag),
       // Inexact delivery needs no exact-alarm permission and may arrive a few
       // minutes late, which is fine for a daily reminder.
       androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -257,6 +307,30 @@ class LocalNotificationReminderScheduler implements ReminderScheduler {
   Future<void> cancel(int id) async {
     await _ready();
     await _plugin.cancel(id: id);
+  }
+
+  @override
+  Future<List<DeliveredReminder>> deliveredReminders() async {
+    await _ready();
+    final android = _android;
+    if (android == null) return const [];
+    final active = await android.getActiveNotifications();
+    return [
+      for (final notification in active)
+        if (notification.id case final id?
+            // The channel finds reminders shown before they were tagged. It is
+            // reported on Android 8.0 or newer only, the tag on every version.
+            when notification.channelId == _channelId ||
+                (notification.tag?.startsWith('$_payloadPrefix|') ?? false))
+          DeliveredReminder(id: id, tag: notification.tag),
+    ];
+  }
+
+  @override
+  Future<void> dismiss(DeliveredReminder reminder) async {
+    await _ready();
+    // Android identifies a shown notification by its tag and ID together.
+    await _plugin.cancel(id: reminder.id, tag: reminder.tag);
   }
 }
 
@@ -309,7 +383,10 @@ class ReminderSyncResult {
 ///   are rescheduled under the same ID;
 /// - unchanged reminders are left alone, so nothing is ever duplicated;
 /// - reminders of any other user are cancelled, so one account's food names
-///   never appear after another account signs in.
+///   never appear after another account signs in. This includes reminders
+///   already shown in the notification shade, which are also removed on sign
+///   out. Reminders of unknown owner, shown before reminders were tagged with
+///   their account, are removed too.
 ///
 /// Operations run one at a time, in call order. The user of the latest call is
 /// the active one: a sync still running for an earlier user stops scheduling.
@@ -336,7 +413,8 @@ class ExpirationReminderService {
     return result;
   }
 
-  /// Makes [uid] the active user and cancels every other user's reminders.
+  /// Makes [uid] the active user and removes every other user's reminders,
+  /// pending or already shown. The user's own shown reminders stay.
   ///
   /// Call this before loading the user's pantry, so a pantry that is slow or
   /// fails to load cannot leave another account's reminders scheduled. Repeated
@@ -352,6 +430,7 @@ class ExpirationReminderService {
           for (final reminder in await _scheduler.pendingReminders())
             if (reminder.uid != uid) reminder,
         ]);
+        await _dismissOthers(uid);
         _isolatedUid = uid;
       } catch (error, stackTrace) {
         developer.log(
@@ -366,7 +445,8 @@ class ExpirationReminderService {
 
   /// Brings scheduled reminders in line with [items] for [uid].
   ///
-  /// A null [uid] cancels every expiration reminder. The system permission
+  /// A null [uid] cancels every expiration reminder and removes those already
+  /// shown. The system permission
   /// prompt is shown at most once per service, when there is a first reminder
   /// to schedule. With [askPermission], as from an "Allow notifications"
   /// button, it is always shown.
@@ -392,12 +472,16 @@ class ExpirationReminderService {
       final pending = await _scheduler.pendingReminders();
       if (uid == null) {
         await _cancelAll(pending);
+        await _dismissOthers(null);
         _isolatedUid = null;
         return ReminderSyncResult(
           ReminderSyncStatus.signedOut,
           cancelled: pending.length,
         );
       }
+
+      // Covers a sign-in whose beginSession could not finish its cleanup.
+      if (_isolatedUid != uid) await _dismissOthers(uid);
 
       var allowed = await _scheduler.notificationsEnabled();
       if (!allowed &&
@@ -483,6 +567,16 @@ class ExpirationReminderService {
   Future<void> _cancelAll(List<ScheduledReminder> pending) async {
     for (final reminder in pending) {
       await _scheduler.cancel(reminder.id);
+    }
+  }
+
+  /// Removes shown reminders that do not belong to [uid]: all of them when
+  /// [uid] is null, and always those of unknown owner.
+  Future<void> _dismissOthers(String? uid) async {
+    for (final reminder in await _scheduler.deliveredReminders()) {
+      if (uid == null || reminder.uid != uid) {
+        await _scheduler.dismiss(reminder);
+      }
     }
   }
 }

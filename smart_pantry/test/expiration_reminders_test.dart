@@ -241,6 +241,156 @@ void main() {
       );
     });
 
+    group('reminders already shown', () {
+      /// Schedules [item] for [uid] and shows its first reminder, as Android
+      /// does at the delivery time. Returns the shown reminder's ID.
+      Future<int> showReminder(String uid, FoodItem item) async {
+        await service.sync(uid: uid, items: [item]);
+        final id = scheduler.pending.values
+            .firstWhere((r) => r.uid == uid && r.itemId == item.id)
+            .id;
+        scheduler.deliver(id);
+        return id;
+      }
+
+      test('scheduled reminders carry their account tag', () async {
+        await service.sync(uid: 'u1', items: [food('a', day(5))]);
+        expect(
+          scheduler.scheduledCalls.map((r) => r.tag),
+          everyElement(reminderTag('u1')),
+        );
+        expect(DeliveredReminder(id: 1, tag: reminderTag('u1')).uid, 'u1');
+        expect(const DeliveredReminder(id: 1).uid, isNull);
+        expect(const DeliveredReminder(id: 1, tag: 'other').uid, isNull);
+      });
+
+      test('signing out removes shown reminders', () async {
+        final shown = await showReminder('u1', food('a', day(5)));
+        expect(scheduler.delivered, contains(shown));
+
+        final result = await service.sync(uid: null, items: const []);
+        expect(result.status, ReminderSyncStatus.signedOut);
+        expect(scheduler.delivered, isEmpty);
+        expect(scheduler.pending, isEmpty);
+        expect(
+          scheduler.dismissedCalls.single.tag,
+          reminderTag('u1'),
+          reason: 'Android needs the tag to remove a tagged notification',
+        );
+      });
+
+      test("switching accounts removes the previous account's shown "
+          "reminders and keeps the new account's", () async {
+        final theirs = await showReminder('u1', food('a', day(5)));
+
+        await service.beginSession('u2');
+        expect(scheduler.delivered, isEmpty);
+        expect(scheduler.dismissedCalls.single.id, theirs);
+
+        final mine = await showReminder('u2', food('x', day(5), name: 'Eggs'));
+        await service.beginSession('u2');
+        expect(scheduler.delivered.keys, [mine]);
+        expect(scheduler.pending.values.map((r) => r.uid).toSet(), {'u2'});
+      });
+
+      test(
+        'reopening the app for the same account keeps its shown reminders',
+        () async {
+          final shown = await showReminder('u1', food('a', day(5)));
+
+          // A new service, as after the app process restarts.
+          final restarted = ExpirationReminderService(
+            scheduler: scheduler,
+            clock: () => now,
+          );
+          await restarted.beginSession('u1');
+          await restarted.sync(uid: 'u1', items: [food('a', day(5))]);
+          expect(scheduler.delivered, contains(shown));
+          expect(scheduler.dismissedCalls, isEmpty);
+        },
+      );
+
+      test(
+        'syncing the same account again keeps its shown reminders',
+        () async {
+          final shown = await showReminder('u1', food('a', day(5)));
+          await service.sync(uid: 'u1', items: [food('a', day(5))]);
+          await service.sync(uid: 'u1', items: [food('a', day(5))]);
+          expect(scheduler.delivered, contains(shown));
+          expect(scheduler.dismissedCalls, isEmpty);
+        },
+      );
+
+      test('a sign-in without beginSession still removes the previous '
+          "account's shown reminders", () async {
+        await showReminder('u1', food('a', day(5)));
+        await service.sync(uid: 'u2', items: [food('x', day(5))]);
+        expect(scheduler.delivered, isEmpty);
+      });
+
+      test('reminders shown before tagging are removed on sign out and on '
+          'sign in, as their account is unknown', () async {
+        scheduler.delivered[11] = null;
+        await service.beginSession('u1');
+        expect(scheduler.delivered, isEmpty);
+
+        scheduler.delivered[12] = null;
+        await service.sync(uid: null, items: const []);
+        expect(scheduler.delivered, isEmpty);
+      });
+
+      test('pending reminders from before tagging are rescheduled with the '
+          'tag', () async {
+        final reminder = planReminders(
+          uid: 'u1',
+          items: [food('a', day(5))],
+          now: now,
+        ).first;
+        // The previous payload format: the same fields without the revision.
+        scheduler.legacyPending[reminder.id] = [
+          'smart_pantry.expiration.v1',
+          reminder.uid,
+          reminder.itemId,
+          '${reminder.daysBefore}',
+          reminder.scheduledAt.toUtc().toIso8601String(),
+          reminder.title,
+          reminder.body,
+        ].join('|');
+
+        await service.sync(uid: 'u1', items: [food('a', day(5))]);
+        expect(scheduler.legacyPending, isEmpty);
+        expect(scheduler.cancelledCalls, [reminder.id]);
+        expect(scheduler.pending[reminder.id]?.tag, reminderTag('u1'));
+        expect(scheduler.pending, hasLength(3));
+      });
+
+      test(
+        'if shown reminders cannot be read at sign in, pending ones are '
+        'still cancelled and the next attempt finishes the cleanup',
+        () async {
+          final theirs = await showReminder('u1', food('a', day(5)));
+          scheduler.failDeliveredWith = Exception('platform error');
+
+          await service.beginSession('u2');
+          expect(scheduler.pending.values.where((r) => r.uid == 'u1'), isEmpty);
+          expect(scheduler.delivered, contains(theirs));
+
+          scheduler.failDeliveredWith = null;
+          await service.beginSession('u2');
+          expect(scheduler.delivered, isEmpty);
+        },
+      );
+
+      test('a failed sign-out cleanup is reported, not thrown', () async {
+        await showReminder('u1', food('a', day(5)));
+        scheduler.failDeliveredWith = Exception('platform error');
+
+        final result = await service.sync(uid: null, items: const []);
+        expect(result.status, ReminderSyncStatus.failed);
+        expect(scheduler.pending, isEmpty);
+      });
+    });
+
     group('permission denied', () {
       setUp(() {
         scheduler
