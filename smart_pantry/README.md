@@ -92,10 +92,11 @@ git diff --check
 
 ## Known limitations and acceptance
 
-- **Members 1 and 4.** Shopping remains gated by Pantry availability, and switching accounts while Shopping is open can throw during provider teardown.
-- **Members 1, 2, and 4.** A checked-off purchase can lose its Pantry retry action after an interrupted transfer and app restart. Shopping's duplicate checks also need verification with two concurrent devices.
+- **Shopping availability.** The authenticated list remains accessible during Pantry loading or failure. Shopping shows the stock state and updates its hints when Pantry recovers. A check-off started with unknown stock can complete in Shopping and reports the skipped Pantry transfer.
+- **Members 1, 2, and 4.** Atomic Pantry completion and restart recovery need a composable Pantry transaction and an agreed policy for historical pending events. [Purchase handoff](docs/shared_foundation.md#shopping-stock-and-purchase-handoff)
+- **Firebase rollout.** The deployed rules lack the two collection permissions the current Shopping write protocol needs. Use the Firebase emulators for data-changing verification. Deployment requires separate approval and coordination with recovery integration.
 - **Member 2.** The Pantry sort dropdown can overflow at narrow widths with large text.
-- **Member 3.** Notification cleanup covers scheduled reminders. Confirm cleanup of notifications already displayed when an account signs out or switches.
+- **Member 3.** Automated scheduler checks cover pending and delivered reminder cleanup. Android acceptance still needs to verify the actual notification shade on logout and account switch.
 - **Release.** Self-service email changes and permanent account deletion are unavailable. An approved deletion process and Android release signing are pending before distribution. The current release variant uses debug signing.
 
 Physical-device acceptance is pending for the current changes. On an authorized device or in an approved test environment, check cold start, session restore, logout and Android Back, account switching, password recovery and profile photos, offline and reconnect behavior, and purchase recovery after restart. Verify recipe-to-Shopping handoff, meal-plan persistence, notification permissions and delivery, and TalkBack with large text. Widget tests cover the Use First card at standard phone width and at 320 logical pixels with 2× text.
