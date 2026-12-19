@@ -15,6 +15,7 @@ import 'package:smart_pantry/providers/shopping_providers.dart';
 
 import 'support/fake_reminder_scheduler.dart';
 import 'support/pantry_test_harness.dart';
+import 'support/shell_purchase_recovery_harness.dart';
 
 class _User extends FakeAuthUser {
   _User(super.uid);
@@ -52,7 +53,7 @@ class _Store extends MemoryPantryDocumentStore {
   }
 }
 
-class _ShoppingRepository extends Fake implements ShoppingRepository {
+class _ShoppingRepository extends FakeShellPurchaseRepository {
   List<ShoppingItem> items = const [ShoppingItem('milk', 'Milk', 1, 'L')];
   final _changes = StreamController<void>.broadcast();
 
@@ -87,6 +88,7 @@ class _ShoppingRepository extends Fake implements ShoppingRepository {
     );
     items = [for (final item in items) item.id == itemId ? updated : item];
     _changes.add(null);
+    if (isPurchased) recordCheckOff(uid, updated);
     return updated.purchaseId;
   }
 }
@@ -141,6 +143,8 @@ void main() {
 
   Future<void> mount(WidgetTester tester) async {
     addTearDown(auth.states.close);
+    final shopping = _ShoppingRepository();
+    addTearDown(shopping._changes.close);
     tester.view.physicalSize = const Size(800, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -149,7 +153,14 @@ void main() {
         retry: (_, _) => null,
         overrides: [
           firebaseAuthProvider.overrideWithValue(auth),
-          shoppingRepositoryProvider.overrideWithValue(_ShoppingRepository()),
+          shoppingRepositoryProvider.overrideWithValue(shopping),
+          pantryPurchaseTransferProvider.overrideWithValue(
+            FakeShellPurchaseTransfer(
+              service: PantryService.fromStore(auth: auth, store: store),
+              store: store,
+              shopping: shopping,
+            ),
+          ),
           pantryServiceProvider.overrideWithValue(
             PantryService.fromStore(auth: auth, store: store),
           ),
@@ -264,6 +275,8 @@ void main() {
 
       await tester.tap(find.widgetWithText(CheckboxListTile, 'Milk'));
       await tester.pumpAndSettle();
+      expect(scheduler.pending, isEmpty);
+      await recoverCheckedOffPurchase(tester);
 
       final saved = FoodItem.fromMap(
         store.documentsFor('a').single.data,

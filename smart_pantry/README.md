@@ -92,10 +92,9 @@ git diff --check
 
 ## Known limitations and acceptance
 
-- **Shopping availability.** The authenticated list remains accessible during Pantry loading or failure. Shopping shows the stock state and updates its hints when Pantry recovers. A check-off started with unknown stock can complete in Shopping and reports the skipped Pantry transfer.
-- **Members 1, 2, and 4.** Atomic Pantry completion and restart recovery need a composable Pantry transaction and an agreed policy for historical pending events. [Purchase handoff](docs/shared_foundation.md#shopping-stock-and-purchase-handoff)
-- **Firebase rollout.** The deployed rules lack the two collection permissions the current Shopping write protocol needs. Use the Firebase emulators for data-changing verification. Deployment requires separate approval and coordination with recovery integration.
-- **Member 2.** The Pantry sort dropdown can overflow at narrow widths with large text.
+- **Shopping availability.** The list and check-off remain available during Pantry loading or failure. The shell shows the stock state and updates its hints when Pantry recovers.
+- **Purchase recovery.** Check-off and restart discover outstanding purchases by their committed ID. Existing canonical batches are confirmed without changing their contents. For missing batches, open **Purchase recovery** and confirm that the stock was never transferred before adding it. Automatic creation is disabled, including for newly checked-off purchases. [Purchase handoff](docs/shared_foundation.md#shopping-stock-and-purchase-handoff)
+- **Firebase rollout.** Production rules still lack the two Shopping collection permissions. Use the Firebase emulators for writes. Production requires separate rules approval and a verified way to keep incompatible legacy writers out of the new purchase protocol.
 - **Member 3.** Automated scheduler checks cover pending and delivered reminder cleanup. Android acceptance still needs to verify the actual notification shade on logout and account switch.
 - **Release.** Self-service email changes and permanent account deletion are unavailable. An approved deletion process and Android release signing are pending before distribution. The current release variant uses debug signing.
 

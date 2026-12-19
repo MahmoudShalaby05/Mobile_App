@@ -16,8 +16,8 @@ import 'features/expiration/use_first_page.dart';
 import 'features/pantry/pantry_page.dart';
 import 'features/pantry/providers/pantry_provider.dart';
 import 'features/pantry/purchase_to_pantry.dart';
+import 'features/purchase_recovery/purchase_recovery.dart';
 import 'features/pantry/screens/add_food_screen.dart';
-import 'features/pantry/screens/edit_food_screen.dart';
 import 'features/pantry/screens/pantry_screen.dart';
 import 'features/pantry/services/pantry_service.dart';
 import 'features/recipes/meal_plan_repository.dart';
@@ -137,9 +137,13 @@ class _SessionAppState extends ConsumerState<_SessionApp> {
 
         // Recreate the navigator and shell on every UID change. No old route or
         // in-memory feature state can survive a sign-out or account switch.
+        final shoppingSession = ref
+            .watch(shoppingSessionProvider)
+            .asData
+            ?.value;
         return _pantryApp(
           _PantryShell(user: user, auth: ref.read(firebaseAuthProvider)),
-          key: ValueKey(('signed-in', user.uid)),
+          key: ValueKey(('signed-in', user.uid, shoppingSession)),
         );
       },
       skipLoadingOnRefresh: session.retrying,
@@ -227,7 +231,6 @@ class _PantryShellState extends ConsumerState<_PantryShell> {
   final _pantry = demoPantry();
   final _shopping = [...demoShopping];
   final _guestMealPlanner = MemoryMealPlanRepository();
-  final _pendingPantryTransfers = <(String, String?)>{};
   int _selected = 0;
   int _nextShoppingId = 0;
   int _nextPantryId = 0;
@@ -331,7 +334,7 @@ class _PantryShellState extends ConsumerState<_PantryShell> {
     setState(() {
       _shopping[index] = currentItem.toggle();
     });
-    if (!currentItem.isPurchased) _addPurchasedToPantry(currentItem);
+    if (!currentItem.isPurchased) _addGuestPurchase(currentItem);
 
     return null;
   }
@@ -342,125 +345,14 @@ class _PantryShellState extends ConsumerState<_PantryShell> {
     });
   }
 
-  // Adds a checked-off shopping item to the pantry without leaving the list.
-  // Missing details are filled in by pantryItemForPurchase; the message offers
-  // Edit so the user can correct them.
-  bool _isActivePurchaseAccount(String uid) =>
-      mounted &&
-      widget.user?.uid == uid &&
-      widget.auth?.currentUser?.uid == uid;
-
-  void _reportSkippedPantryTransfer(ShoppingItem item) {
-    final user = widget.user;
-    if (user == null || !_isActivePurchaseAccount(user.uid)) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '${item.name} was checked off. Pantry stock was unavailable, '
-          'so the Pantry transfer was skipped.',
-        ),
-      ),
+  void _addGuestPurchase(ShoppingItem item) {
+    final food = pantryItemForPurchase(item, pantry: _pantry);
+    setState(
+      () => _pantry.add(food.copyWith(id: 'purchased-${_nextPantryId++}')),
     );
-  }
-
-  Future<void> _addPurchasedToPantry(ShoppingItem item) async {
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    final uid = widget.user?.uid;
-
-    if (uid == null) {
-      final food = pantryItemForPurchase(item, pantry: _pantry);
-      setState(
-        () => _pantry.add(food.copyWith(id: 'purchased-${_nextPantryId++}')),
-      );
-      messenger.showSnackBar(
-        SnackBar(content: Text('Added ${food.name} to your pantry.')),
-      );
-      return;
-    }
-
-    if (!_isActivePurchaseAccount(uid)) return;
-    final purchaseId = item.purchaseId;
-    final retry = purchaseId == null
-        ? null
-        : SnackBarAction(
-            label: 'Retry',
-            onPressed: () {
-              if (_isActivePurchaseAccount(uid)) {
-                unawaited(_addPurchasedToPantry(item));
-              }
-            },
-          );
-    final providers = ProviderScope.containerOf(context, listen: false);
-    final pantryState = providers.read(pantryItemsProvider);
-    final pantry = pantryState.isLoading ? null : pantryState.asData?.value;
-    if (pantry == null) {
-      final guidance = retry == null
-          ? 'Add the item in Pantry when it is available.'
-          : 'Retry when Pantry is available.';
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            '${item.name} was checked off. Pantry is unavailable. '
-            '$guidance',
-          ),
-          action: retry,
-        ),
-      );
-      return;
-    }
-
-    final transfer = (item.id, purchaseId);
-    if (!_pendingPantryTransfers.add(transfer)) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            'A Pantry save for ${item.name} is already in progress.',
-          ),
-        ),
-      );
-      return;
-    }
-    try {
-      final service = providers.read(pantryServiceProvider);
-      final food = pantryItemForPurchase(item, pantry: pantry);
-      final saved = purchaseId == null
-          ? await service.addFoodItem(food)
-          : await service.addPurchasedFoodItem(food, purchaseId: purchaseId);
-      if (!_isActivePurchaseAccount(uid)) return;
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            'Added ${saved.name} to your pantry. '
-            'Expires ${formatFoodDate(saved.expirationDate)}.',
-          ),
-          action: SnackBarAction(
-            label: 'Edit',
-            onPressed: () {
-              if (!_isActivePurchaseAccount(uid)) return;
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => EditFoodScreen(item: saved),
-                ),
-              );
-            },
-          ),
-        ),
-      );
-    } catch (error) {
-      if (!_isActivePurchaseAccount(uid)) return;
-      final guidance = retry == null
-          ? 'Check Pantry before adding the item again.'
-          : 'Retry to confirm the saved batch.';
-      final message = error is PantryException && error.cause == null
-          ? '${item.name} was checked off but could not be added to your '
-                'pantry. ${pantryErrorMessage(error)}'
-          : '${item.name} was checked off. The Pantry save could not be '
-                'confirmed. $guidance';
-      messenger.showSnackBar(SnackBar(content: Text(message), action: retry));
-    } finally {
-      _pendingPantryTransfers.remove(transfer);
-    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Added ${food.name} to your pantry.')),
+    );
   }
 
   Future<void> _addMissingToSavedList(List<Ingredient> missing) async {
@@ -501,7 +393,10 @@ class _PantryShellState extends ConsumerState<_PantryShell> {
 
   // Guests use the in-memory demo data. Signed-in users use their saved pantry
   // and shopping list. Unavailable data is never shown as empty.
-  Widget _buildPage(BuildContext context) {
+  Widget _buildPage(
+    BuildContext context,
+    ValueChanged<ShoppingItem>? onPurchased,
+  ) {
     if (_selected == 4) {
       return widget.user == null
           ? RecipesFeature.guest(
@@ -562,9 +457,7 @@ class _PantryShellState extends ConsumerState<_PantryShell> {
           };
           return ShoppingFirestorePage.withStock(
             stock: stock,
-            onPurchased: stock.isKnown
-                ? _addPurchasedToPantry
-                : _reportSkippedPantryTransfer,
+            onPurchased: onPurchased,
           );
         }
         return pantry.when(
@@ -697,6 +590,20 @@ class _PantryShellState extends ConsumerState<_PantryShell> {
   Widget build(BuildContext context) {
     // Days remaining on every tab change at midnight or after a resume.
     ref.watch(calendarDayProvider);
+    final user = widget.user;
+    if (user == null) return _buildShell(context);
+    return PurchaseRecoveryHost(
+      uid: user.uid,
+      builder: (notice, onPurchased) =>
+          _buildShell(context, notice: notice, onPurchased: onPurchased),
+    );
+  }
+
+  Widget _buildShell(
+    BuildContext context, {
+    Widget? notice,
+    ValueChanged<ShoppingItem>? onPurchased,
+  }) {
     return PopScope<Object?>(
       canPop: _selected == 0,
       onPopInvokedWithResult: (didPop, _) {
@@ -757,7 +664,10 @@ class _PantryShellState extends ConsumerState<_PantryShell> {
                 constraints: const BoxConstraints(maxWidth: 740),
                 child: SizedBox(
                   width: double.infinity,
-                  child: _buildPage(context),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [?notice, _buildPage(context, onPurchased)],
+                  ),
                 ),
               ),
             ),

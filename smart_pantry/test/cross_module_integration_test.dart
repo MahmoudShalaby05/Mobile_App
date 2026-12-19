@@ -15,6 +15,7 @@ import 'package:smart_pantry/providers/firebase_providers.dart';
 import 'package:smart_pantry/providers/shopping_providers.dart';
 
 import 'support/pantry_test_harness.dart';
+import 'support/shell_purchase_recovery_harness.dart';
 
 class _User extends FakeAuthUser {
   _User(super.uid);
@@ -41,16 +42,13 @@ class _Auth extends FakeFirebaseAuth {
 class _PantryStore extends MemoryPantryDocumentStore {
   int writes = 0;
   Completer<void>? pendingWrite;
-  bool loseAcknowledgement = false;
+  bool failWrites = false;
 
   Future<T> _write<T>(Future<T> Function() save) async {
     writes++;
     await pendingWrite?.future;
-    final stored = await save();
-    if (loseAcknowledgement) {
-      throw PantryException('Response lost.', cause: StateError('offline'));
-    }
-    return stored;
+    if (failWrites) throw const PantryException('Pantry is offline.');
+    return save();
   }
 
   @override
@@ -83,7 +81,7 @@ ShoppingListSnapshot _shoppingSnapshot(List<ShoppingItem> items) =>
       hasPendingWrites: false,
     );
 
-class _ShoppingRepository extends Fake implements ShoppingRepository {
+class _ShoppingRepository extends FakeShellPurchaseRepository {
   final events = StreamController<ShoppingListSnapshot>.broadcast();
   ShoppingListSnapshot? initial = _shoppingSnapshot([_milk]);
   int subscriptions = 0;
@@ -159,6 +157,9 @@ class _ShoppingRepository extends Fake implements ShoppingRepository {
             ? item.copyWith(isPurchased: isPurchased, purchaseId: purchaseId)
             : item,
     ]);
+    if (isPurchased) {
+      recordCheckOff(uid, items.singleWhere((item) => item.id == itemId));
+    }
     return purchaseId;
   }
 
@@ -201,6 +202,13 @@ void main() {
             PantryService.fromStore(auth: auth, store: pantry),
           ),
           shoppingRepositoryProvider.overrideWithValue(shopping),
+          pantryPurchaseTransferProvider.overrideWithValue(
+            FakeShellPurchaseTransfer(
+              service: PantryService.fromStore(auth: auth, store: pantry),
+              store: pantry,
+              shopping: shopping,
+            ),
+          ),
           if (pantryItems != null)
             pantryItemsProvider.overrideWith(pantryItems),
         ],
@@ -232,6 +240,7 @@ void main() {
     WidgetTester tester,
   ) async {
     await openShopping(tester);
+    shopping.recordCheckOff(auth.currentUser!.uid, _purchasedMilk);
     return shoppingPage(tester).onPurchased!;
   }
 
@@ -410,7 +419,7 @@ void main() {
   );
 
   testWidgets(
-    'a check-off started during an outage skips the Pantry transfer',
+    'a check-off started during an outage stays unresolved without consent',
     (tester) async {
       final stock = StreamController<List<FoodItem>>.broadcast();
       addTearDown(stock.close);
@@ -439,9 +448,9 @@ void main() {
 
       expect(tester.widget<CheckboxListTile>(milk).value, isTrue);
       expect(pantry.writes, 0);
-      expect(find.textContaining('Milk was checked off.'), findsOneWidget);
+      expect(find.textContaining('Purchase checked off.'), findsOneWidget);
       expect(
-        find.textContaining('the Pantry transfer was skipped'),
+        find.textContaining('Check Purchase recovery for its Pantry status.'),
         findsOneWidget,
       );
       expect(find.textContaining('Added Milk to your pantry'), findsNothing);
@@ -488,6 +497,7 @@ void main() {
 
     afterCheckOff(_purchasedMilk);
     await tester.pumpAndSettle();
+    await recoverCheckedOffPurchase(tester);
     final added = pantry
         .documentsFor('a')
         .singleWhere((document) => document.id != 'new-batch');
@@ -515,17 +525,13 @@ void main() {
     afterCheckOff(_purchasedMilk);
     await tester.pumpAndSettle();
     expect(pantry.writes, 0);
-    expect(
-      find.textContaining('Milk was checked off. Pantry is unavailable.'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Purchase checked off.'), findsOneWidget);
 
     updates.add(const []);
     await tester.pumpAndSettle();
     expect(find.byType(ShoppingFirestorePage), findsOneWidget);
     expect(pantry.writes, 0);
-    await tester.tap(find.widgetWithText(SnackBarAction, 'Retry'));
-    await tester.pumpAndSettle();
+    await recoverCheckedOffPurchase(tester);
     expect(pantry.documentsFor('a').single.id, 'purchase_milk-event');
   });
 
@@ -538,6 +544,12 @@ void main() {
 
     afterCheckOff(_purchasedMilk);
     afterCheckOff(_purchasedMilk);
+    await tester.pumpAndSettle();
+    expect(pantry.writes, 0);
+    await openPurchaseRecovery(tester);
+    await openPurchaseReview(tester);
+    await confirmPurchaseReview(tester);
+    afterCheckOff(_purchasedMilk);
     expect(pantry.writes, 1);
     pantry.pendingWrite!.complete();
     await tester.pumpAndSettle();
@@ -545,18 +557,17 @@ void main() {
   });
 
   testWidgets(
-    'an ambiguous Pantry result prompts a check before adding again',
+    'a check-off without a durable purchase ID does not write Pantry',
     (tester) async {
-      pantry.loseAcknowledgement = true;
       await mount(tester);
       final afterCheckOff = await purchaseCallback(tester);
       afterCheckOff(_milk);
       await tester.pumpAndSettle();
 
-      expect(pantry.documentsFor('a'), hasLength(1));
-      expect(pantry.writes, 1);
+      expect(pantry.documentsFor('a'), isEmpty);
+      expect(pantry.writes, 0);
       expect(
-        find.textContaining('The Pantry save could not be confirmed'),
+        find.textContaining('Check Pantry before adding it manually'),
         findsOneWidget,
       );
       expect(find.textContaining('Added Milk to your pantry'), findsNothing);
@@ -581,19 +592,22 @@ void main() {
   testWidgets('an old Retry action cannot save under a new Firebase UID', (
     tester,
   ) async {
-    pantry.loseAcknowledgement = true;
+    pantry.failWrites = true;
     await mount(tester);
     final afterCheckOff = await purchaseCallback(tester);
     afterCheckOff(_purchasedMilk);
     await tester.pumpAndSettle();
+    await openPurchaseRecovery(tester);
+    await openPurchaseReview(tester);
+    await confirmPurchaseReview(tester);
 
-    final retry = tester.widget<SnackBarAction>(
-      find.widgetWithText(SnackBarAction, 'Retry'),
+    final retry = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'Retry'),
     );
-    expect(pantry.documentsFor('a').single.id, 'purchase_milk-event');
+    expect(pantry.documentsFor('a'), isEmpty);
     // Simulate the gap between Firebase changing UID and the shell rebuilding.
     auth.user = _User('b');
-    retry.onPressed();
+    retry.onPressed!();
     await tester.pumpAndSettle();
 
     expect(pantry.writes, 1);
@@ -608,11 +622,14 @@ void main() {
     afterCheckOff(_purchasedMilk);
     await tester.pumpAndSettle();
 
-    final edit = tester.widget<SnackBarAction>(
-      find.widgetWithText(SnackBarAction, 'Edit'),
+    await openPurchaseRecovery(tester);
+    await openPurchaseReview(tester);
+    await confirmPurchaseReview(tester);
+    final edit = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'Edit Pantry batch'),
     );
     auth.user = _User('b');
-    edit.onPressed();
+    edit.onPressed!();
     await tester.pumpAndSettle();
 
     expect(find.byType(EditFoodScreen), findsNothing);
@@ -626,9 +643,12 @@ void main() {
     final afterCheckOff = await purchaseCallback(tester);
     pantry.pendingWrite = Completer<void>();
     afterCheckOff(_purchasedMilk);
+    await tester.pumpAndSettle();
+    await openPurchaseRecovery(tester);
+    await openPurchaseReview(tester);
+    await confirmPurchaseReview(tester);
     expect(pantry.writes, 1);
 
-    await openHome(tester);
     auth.user = _User('b');
     auth.sessions.add(auth.user);
     await tester.pumpAndSettle();
