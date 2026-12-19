@@ -18,6 +18,7 @@ import 'package:smart_pantry/providers/firebase_providers.dart';
 import 'package:smart_pantry/providers/shopping_providers.dart';
 
 import 'support/pantry_test_harness.dart';
+import 'support/shell_purchase_recovery_harness.dart';
 
 class _User extends Fake implements User {
   _User(this.uid);
@@ -88,7 +89,7 @@ class _Store extends MemoryPantryDocumentStore {
       : super.watch(uid);
 }
 
-class _ShoppingRepository extends Fake implements ShoppingRepository {
+class _ShoppingRepository extends FakeShellPurchaseRepository {
   List<ShoppingItem> items = const [ShoppingItem('milk', 'Milk', 1.125, 'L')];
   bool failWrites = false;
   int handoffCount = 0;
@@ -130,6 +131,7 @@ class _ShoppingRepository extends Fake implements ShoppingRepository {
     );
     items = [for (final item in items) item.id == itemId ? updated : item];
     _changes.add(null);
+    if (isPurchased) recordCheckOff(uid, updated);
     return updated.purchaseId;
   }
 
@@ -185,6 +187,13 @@ void main() {
         overrides: [
           firebaseAuthProvider.overrideWithValue(auth),
           shoppingRepositoryProvider.overrideWithValue(shopping),
+          pantryPurchaseTransferProvider.overrideWithValue(
+            FakeShellPurchaseTransfer(
+              service: PantryService.fromStore(auth: auth, store: store),
+              store: store,
+              shopping: shopping,
+            ),
+          ),
           for (final entry in planners.entries)
             mealPlanRepositoryProvider(entry.key)
                 .overrideWithValue(entry.value),
@@ -346,7 +355,7 @@ void main() {
     expect(find.text('Egg'), findsNothing);
   });
 
-  testWidgets('checking a shopping item adds it to the saved pantry', (
+  testWidgets('checking and confirming a shopping item saves it to Pantry', (
     tester,
   ) async {
     await mount(tester);
@@ -359,10 +368,14 @@ void main() {
     await tester.tap(_row('Milk'));
     await tester.pumpAndSettle();
 
-    // No redirect: the list stays on screen and the item is saved.
+    // No redirect or automatic import: the list stays on screen.
     expect(find.byType(ShoppingPage), findsOneWidget);
     expect(find.byType(EditFoodScreen), findsNothing);
     expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isTrue);
+    expect(store.documentsFor('a'), isEmpty);
+    await openPurchaseRecovery(tester);
+    await openPurchaseReview(tester);
+    await confirmPurchaseReview(tester);
     final saved = FoodItem.fromMap(
       store.documentsFor('a').single.data,
       id: 'milk',
@@ -373,13 +386,15 @@ void main() {
     expect(saved.category, defaultPurchaseCategory);
     expect(saved.storageLocation, defaultPurchaseStorageLocation);
     expect(saved.expirationDate, _inDays(7));
-    expect(find.textContaining('Added Milk to your pantry'), findsOneWidget);
+    expect(find.text('Added to Pantry.'), findsOneWidget);
 
-    // Edit from the message corrects the guessed details.
-    await tester.tap(find.widgetWithText(SnackBarAction, 'Edit'));
+    // Edit from the confirmed result corrects the guessed details.
+    await tester.tap(find.text('Edit Pantry batch'));
     await tester.pumpAndSettle();
     expect(find.byType(EditFoodScreen), findsOneWidget);
     await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
 
     await open(tester, 'Pantry');
@@ -411,6 +426,7 @@ void main() {
     await tester.tap(_row('Milk'));
     await tester.pumpAndSettle();
 
+    await recoverCheckedOffPurchase(tester);
     final added = store
         .documentsFor('a')
         .where((doc) => doc.id != 'old-milk')
@@ -431,13 +447,12 @@ void main() {
     await tester.tap(_row('Milk'));
     await tester.pumpAndSettle();
     expect(tester.widget<CheckboxListTile>(_row('Milk')).value, isTrue);
+    await openPurchaseRecovery(tester);
+    await openPurchaseReview(tester);
+    await confirmPurchaseReview(tester);
     expect(store.documentsFor('a'), isEmpty);
-    expect(
-      find.textContaining(
-        'Milk was checked off but could not be added to your pantry',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('Pantry is offline.'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
   });
 
   testWidgets('a lost pantry acknowledgement retries without a duplicate', (
@@ -450,16 +465,13 @@ void main() {
     await tester.tap(_row('Milk'));
     await tester.pumpAndSettle();
 
-    // The batch was saved, but the app was told the save failed.
+    await openPurchaseRecovery(tester);
+    await openPurchaseReview(tester);
+    await confirmPurchaseReview(tester);
+    // The server recheck finds the committed event after its acknowledgement was lost.
     expect(store.documentsFor('a').single.id, 'purchase_evt-0');
-    expect(
-      find.textContaining('could not be added to your pantry'),
-      findsOneWidget,
-    );
-
-    await tester.tap(find.widgetWithText(SnackBarAction, 'Retry'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Added Milk to your pantry'), findsOneWidget);
+    expect(find.text('Pantry transfer confirmed.'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
     expect(store.documentsFor('a'), hasLength(1));
 
     // Retrying again, e.g. from a stale message, still adds nothing.
@@ -480,8 +492,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.documentsFor('a'), isEmpty);
 
+    await openPurchaseRecovery(tester);
+    await openPurchaseReview(tester);
+    await confirmPurchaseReview(tester);
+    expect(store.documentsFor('a'), isEmpty);
     store.failAdds = false;
-    await tester.tap(find.widgetWithText(SnackBarAction, 'Retry'));
+    await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
     expect(store.documentsFor('a').single.id, 'purchase_evt-0');
   });
@@ -493,6 +509,7 @@ void main() {
     for (var tap = 0; tap < 3; tap++) {
       await tester.tap(_row('Milk')); // check, uncheck, check
       await tester.pumpAndSettle();
+      if (tap.isEven) await recoverCheckedOffPurchase(tester);
     }
     expect(
       store.documentsFor('a').map((doc) => doc.id),
@@ -762,6 +779,7 @@ void main() {
       await open(tester, 'Shopping');
       await tester.tap(_row('Milk'));
       await tester.pumpAndSettle();
+      await recoverCheckedOffPurchase(tester);
       await open(tester, 'Recipes');
       await tester.tap(ready);
       await tester.pumpAndSettle();

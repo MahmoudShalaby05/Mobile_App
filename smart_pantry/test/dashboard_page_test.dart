@@ -30,6 +30,14 @@ class _Auth extends Fake implements FirebaseAuth {
 
   @override
   Stream<User?> userChanges() => profiles.stream;
+
+  @override
+  User? currentUser;
+
+  void switchSession(User? user) {
+    currentUser = user;
+    sessions.add(user);
+  }
 }
 
 void _layout(WidgetTester tester, Size size) {
@@ -70,6 +78,9 @@ void main() {
       ProviderScope(
         overrides: [
           firebaseAuthProvider.overrideWithValue(auth),
+          pendingShoppingPurchasesProvider.overrideWithValue(
+            const AsyncData([]),
+          ),
           pantryItemsProvider.overrideWith((ref) => Stream.value(const [])),
           shoppingUnpurchasedCountProvider.overrideWithValue(
             const AsyncData(0),
@@ -79,7 +90,7 @@ void main() {
       ),
     );
 
-    auth.sessions.add(_Profile('a', '  Alex   Rivera  '));
+    auth.switchSession(_Profile('a', '  Alex   Rivera  '));
     await tester.pumpAndSettle();
     expect(find.text('Welcome back, Alex!'), findsOneWidget);
 
@@ -87,7 +98,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Welcome back, Morgan!'), findsOneWidget);
 
-    auth.sessions.add(_Profile('b', '  '));
+    auth.switchSession(_Profile('b', '  '));
     await tester.pumpAndSettle();
     auth.profiles.add(_Profile('a', 'Morgan Rivera'));
     await tester.pumpAndSettle();
@@ -98,7 +109,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Welcome back, Taylor!'), findsOneWidget);
 
-    auth.sessions.add(null);
+    auth.switchSession(null);
     await tester.pumpAndSettle();
     expect(find.text('Welcome back'), findsOneWidget);
     expect(find.text('Welcome back, Taylor!'), findsNothing);
