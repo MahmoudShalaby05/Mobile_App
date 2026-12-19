@@ -21,8 +21,47 @@ service cloud.firestore {
           .hasAny(['profilePictureThumbnail']) ||
          validProfilePicture(request.resource.data));
 
+      function trimPurchaseText(value) {
+        return value.replace(
+          '^[\\x09-\\x0D\\x85\\p{Z}\\x{FEFF}]+|[\\x09-\\x0D\\x85\\p{Z}\\x{FEFF}]+$', '');
+      }
+
+      // Keep this mapping aligned with pantryUnitFor and normalizeShoppingUnit.
+      function purchasePantryUnit(unit) {
+        let trimmed = trimPurchaseText(unit);
+        let key = trimmed.lower();
+        return key in ['g', 'gram', 'grams'] ? 'Grams' :
+          key in ['kg', 'kilogram', 'kilograms'] ? 'Kilograms' :
+          key in ['ml', 'milliliter', 'milliliters'] ? 'Milliliters' :
+          key in ['l', 'liter', 'liters'] ? 'Liters' :
+          key in ['pcs', 'piece', 'pieces'] ? 'Pieces' :
+          key == 'packs' ? 'Packs' :
+          key == 'bottles' ? 'Bottles' :
+          key == 'cans' ? 'Cans' : trimmed;
+      }
+
+      function validPurchaseBatchCreate(itemId, batch) {
+        let purchaseId = itemId.replace('^purchase_', '');
+        let path = /databases/$(database)/documents/users/$(uid)/shoppingPurchaseEvents/$(purchaseId);
+        let before = get(path).data;
+        let after = getAfter(path).data;
+        return before.status in ['pending', 'retryableFailure'] &&
+          after.status == 'completed' && after.completedAt == request.time &&
+          after.pantryItemId == itemId &&
+          batch.name == trimPurchaseText(before.name) &&
+          batch.quantity == before.quantity &&
+          batch.unit == purchasePantryUnit(before.unit) &&
+          batch.category is string && trimPurchaseText(batch.category) != '' &&
+          batch.location is string && trimPurchaseText(batch.location) != '' &&
+          batch.dateAdded is timestamp && batch.expirationDate is timestamp;
+      }
+
       match /pantryItems/{itemId} {
-        allow read, write: if isOwner(uid);
+        allow read, update, delete: if isOwner(uid);
+        // Ordinary Pantry creates use generated IDs outside this namespace.
+        allow create: if isOwner(uid) &&
+          (!itemId.matches('(?s)purchase_.*') ||
+           (itemId != 'purchase_' && validPurchaseBatchCreate(itemId, request.resource.data)));
       }
 
       match /settings/notifications {
@@ -61,6 +100,13 @@ service cloud.firestore {
             data.quantity == item.quantity;
         }
 
+        function validBatchAfterCompletion(batch) {
+          let path = /databases/$(database)/documents/users/$(uid)/pantryItems/$(batch);
+          // A pre-existing batch is authoritative and must remain untouched.
+          return existsAfter(path) &&
+            (!exists(path) || get(path).data == getAfter(path).data);
+        }
+
         function validTransition(data) {
           let changed = data.diff(resource.data).affectedKeys();
           let batch = 'purchase_' + purchaseId;
@@ -72,7 +118,7 @@ service cloud.firestore {
              changed.hasOnly(['status', 'completedAt', 'pantryItemId', 'lastErrorCode']) &&
              !('lastErrorCode' in data) && data.completedAt == request.time &&
              data.pantryItemId == batch &&
-             existsAfter(/databases/$(database)/documents/users/$(uid)/pantryItems/$(batch)))
+             validBatchAfterCompletion(batch))
           );
         }
 

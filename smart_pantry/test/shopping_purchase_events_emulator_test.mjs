@@ -75,7 +75,12 @@ const complete = { update: { name: root + event, fields: {
 } }, updateMask: { fieldPaths: ['status', 'lastErrorCode', 'pantryItemId'] },
 updateTransforms: stamp('completedAt') };
 await commit([complete], 403);
-await commit([complete, { update: { name: root + batch, fields: { name: item.fields.name } } }]);
+await commit([complete, { update: { name: root + batch, fields: {
+  name: item.fields.name, quantity: item.fields.quantity, unit: str('Grams'),
+  category: str('Other'), location: str('Refrigerator'),
+  dateAdded: {timestampValue:'2026-12-01T09:00:00Z'},
+  expirationDate: {timestampValue:'2026-12-08T00:00:00Z'},
+} } }]);
 await commit([{ delete: root + batch }, { delete: item.name }]);
 await commit([failure], 403);
 await commit([{ delete: root + event }], 403);
@@ -148,3 +153,126 @@ await checkInput('fraction', {
   name: str('  أرز بسمتي  '), unit: str('كوب صغير'), quantity: { doubleValue: 0.125 },
 }, 200);
 await checkInput('maxFinite', { ...valid, quantity: { doubleValue: Number.MAX_VALUE } }, 200);
+
+
+assert.equal(process.env.GCLOUD_PROJECT, 'demo-smart-pantry');
+assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, '127.0.0.1:19099');
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST, '127.0.0.1:18080');
+
+const pending = async (id, name = 'Milk', unit = 'L') => {
+  await checkInput(id, {name: str(name), unit: str(unit), quantity: {integerValue:'9'}}, 200);
+  return {
+    event: user + '/shoppingPurchaseEvents/' + id,
+    path: user + '/pantryItems/purchase_' + id,
+    id,
+  };
+};
+const finish = ({event, id}) => ({
+  ...structuredClone(complete),
+  update: {name: root + event, fields: {
+    status: str('completed'), pantryItemId: str('purchase_' + id),
+  }},
+});
+const milk = {
+  name:str('Milk'), quantity:{doubleValue:9}, unit:str('Liters'),
+  category:str('Other'), location:str('Refrigerator'),
+  dateAdded:{timestampValue:'2026-12-01T09:00:00Z'},
+  expirationDate:{timestampValue:'2026-12-08T00:00:00Z'},
+};
+const save = (path, fields = milk) => ({update:{name:root+path,fields}});
+const lookup = (path, token = owner.idToken) => request(api+path, token);
+const verdict = (name) => console.log('PASS hardening:', name);
+
+const current = await pending('current', '\u00a0Milk\uFEFF', ' l ');
+const oldSnapshot = await read(current.event);
+await commit([save(current.path)], 403);
+await commit([finish(current)], 403);
+await commit([finish(current), save(current.path+'_wrong')], 403);
+verdict('nonatomic batch, event-only completion and wrong canonical ID denied');
+for (const [field, wrong] of [
+  ['quantity', {doubleValue:2}],
+  ['unit', str('Pieces')],
+  ['name', str('Oat milk')],
+  ['expirationDate', str('invalid')],
+]) {
+  await commit([finish(current), save(current.path, {...milk,[field]:wrong})], 403);
+  assert.deepEqual(await read(current.event), oldSnapshot);
+  assert.equal((await lookup(current.path)).status, 404);
+  verdict('invalid '+field+' denied with both documents unchanged');
+}
+assert.equal((await request(api+':commit',other.idToken,{writes:[finish(current),save(current.path)]})).status,403);
+const foreignPath = current.path.replace(owner.localId, other.localId);
+assert.equal((await request(api+':commit',other.idToken,{writes:[save(foreignPath)]})).status,403);
+verdict('different UID cannot complete or link to this event');
+await commit([finish(current), save(current.path)]);
+assert.equal((await read(current.path)).fields.quantity.doubleValue, 9);
+assert.equal((await read(current.path)).fields.unit.stringValue, 'Liters');
+assert.equal((await read(current.event)).fields.status.stringValue, 'completed');
+verdict('valid current-client completion uses committed quantity and normalized unit');
+
+// Model a lost response by retrying from the authoritative record.
+const acknowledged = await read(current.event);
+await commit([finish(current), save(current.path)], 403);
+assert.deepEqual(await read(current.event), acknowledged);
+verdict('lost-response retry sees terminal event and cannot write a second transfer');
+
+await commit([save(current.path, {...milk,quantity:{doubleValue:3}})]);
+assert.equal((await read(current.path)).fields.quantity.doubleValue, 3);
+await commit([{delete:root+current.path}]);
+await commit([save(current.path)],403);
+await commit([finish(current),save(current.path)],403);
+assert.equal((await lookup(current.path)).status,404);
+verdict('ordinary batch edit/delete works; a completed event cannot recreate deleted stock');
+
+const historical = await pending('historical');
+const beforeHistory = await read(historical.event);
+assert.equal((await lookup(historical.path)).status, 404);
+assert.equal(beforeHistory.fields.status.stringValue, 'pending');
+await commit([finish(historical)],403);
+verdict('ambiguous missing historical event remains pending without a batch');
+
+const historicalEdit = await pending('edited-history');
+const edited = {...milk,name:str('Consumed some'),quantity:{doubleValue:3},unit:str('Cans')};
+// Seed a pre-rollout historical document through the emulator admin fixture API.
+const fixture = await request(api+':commit','owner',{writes:[save(historicalEdit.path,edited)]});
+assert.equal(fixture.status,200);
+const beforeEdit = await read(historicalEdit.path);
+await commit([finish(historicalEdit),save(historicalEdit.path,milk)],403);
+assert.deepEqual(await read(historicalEdit.path),beforeEdit);
+await commit([finish(historicalEdit)]);
+assert.deepEqual(await read(historicalEdit.path),beforeEdit);
+verdict('existing edited historical batch reconciles without modifying its contents');
+
+const concurrent = await pending('parallel');
+const version = (await read(concurrent.event)).updateTime;
+const results = await Promise.all([1,2].map(async () => (await post('commit',{writes:[
+  {...finish(concurrent),currentDocument:{updateTime:version}},
+  {...save(concurrent.path),currentDocument:{exists:false}},
+]})).status));
+assert.equal(results.filter(code=>code===200).length,1);
+assert.ok(results.every(code=>[200,403,409,412].includes(code)));
+assert.equal((await read(concurrent.event)).fields.status.stringValue,'completed');
+assert.equal((await read(concurrent.path)).fields.quantity.doubleValue,9);
+verdict('concurrent requests commit once ('+results.join(', ')+')');
+
+const units = [
+  [' g ', 'Grams'], ['kilogram','Kilograms'], ['ML','Milliliters'],
+  ['liter','Liters'], ['pcs','Pieces'], ['packs','Packs'],
+  ['bottles','Bottles'], ['cans','Cans'], ['\u00a0Irish Tbsp\uFEFF','Irish Tbsp'],
+];
+for (const [i,[unit,expected]] of units.entries()) {
+  const transfer=await pending('unit-alias-'+i,'Milk',unit);
+  await commit([finish(transfer),save(transfer.path,{...milk,unit:str(expected)})]);
+  assert.equal((await read(transfer.path)).fields.unit.stringValue,expected);
+}
+verdict('eight canonical unit families and custom unit match Flutter');
+
+const manual=user+'/pantryItems/manual-fixture';
+await commit([save(manual)]);
+assert.equal((await lookup(manual)).status,200);
+await commit([save(manual,{...milk,quantity:{doubleValue:4}})]);
+assert.equal((await read(manual)).fields.quantity.doubleValue,4);
+assert.equal((await lookup(manual,other.idToken)).status,403);
+await commit([{delete:root+manual}]);
+assert.equal((await lookup(manual)).status,404);
+verdict('manual Pantry CRUD and owner isolation');
