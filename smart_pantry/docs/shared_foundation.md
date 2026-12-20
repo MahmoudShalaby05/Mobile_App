@@ -32,13 +32,11 @@ For isolated tests, override `firebaseAuthProvider` or `firestoreProvider` in a 
 | `users/{uid}/pantryItems/{itemId}` | Member 2 | `pantryItemsProvider` exposes the active user's inventory as `FoodItem` records |
 | `users/{uid}/settings/notifications` | Member 3 | `expirationProvider` derives Use First from active-user Pantry data. The rules reserve this document path. Current reminder scheduling uses local Android notifications. |
 | `users/{uid}/shoppingItems/{itemId}` | Member 4 | `currentShoppingItemsProvider` exposes the active user's Shopping snapshot. `shoppingUnpurchasedCountProvider` supplies Home independently of Pantry. |
-| `users/{uid}/shoppingPendingKeys/{key}` | Member 4 | The candidate rules authorize reservations for a pending Shopping item's normalized identity |
-| `users/{uid}/shoppingPurchaseEvents/{purchaseId}` | Member 4 | The candidate rules authorize durable purchase records and validated state transitions |
+| `users/{uid}/shoppingPendingKeys/{key}` | Member 4 | The deployed rules authorize reservations for a pending Shopping item's normalized identity |
+| `users/{uid}/shoppingPurchaseEvents/{purchaseId}` | Member 4 | The deployed rules authorize durable purchase records and validated state transitions |
 | `users/{uid}/mealPlans/{planId}` | Member 5 | `mealPlanRepositoryProvider(uid)` supplies the user's saved plans. `recipeMatchesProvider` derives recommendations from current Pantry stock. |
 
-Production still uses the rules approved on November 28, 2026 for `smart-pantry-10613`, ruleset `3746ccac-54a6-4953-91de-59e833bc16ba`. It covers profiles, thumbnail validation, Pantry, Shopping items, notification settings, and meal plans. The repository candidate adds the two Shopping subcollections above and validates creation of canonical Pantry purchase batches. Ordinary Pantry CRUD and the other owner-scoped feature permissions remain available. An isolated comparison during Phase 07F.2 returned HTTP 403 for an ordinary Shopping add under a copy of the deployed rules and HTTP 200 under the repository candidate.
-
-The candidate uses document lookups for reservations and a single-field purchase status query. The current paths need no new composite index with default indexing. Review and authorize the rules separately, then coordinate rollout with the compatible recovery code and historical-event policy. Use isolated Firebase emulators and synthetic accounts for Shopping write tests. [Firestore indexing](https://firebase.google.com/docs/firestore/query-data/index-overview)
+The hardened rules are deployed to the default database in `smart-pantry-10613` as ruleset `998d499f-ad43-4c45-b672-8d1ea0c69268`. The retrieved live source matched `firestore.rules` from the Phase 07G baseline `4b7b75901715dcb704862112337c5337ce70a0e9`. An unauthenticated read was denied and billing remained disabled. The current paths need no new composite index with default indexing. [Firestore indexing](https://firebase.google.com/docs/firestore/query-data/index-overview)
 
 The isolated regression suite checks owner CRUD, collection queries, cross-user and anonymous denial, and denied unapproved paths. It uses Auth emulator session tokens against the Firestore emulator.
 
@@ -68,21 +66,21 @@ Future<ShoppingPurchaseEvent?> stagePurchaseCompletion({
 
 1. **Discovery and restart.** The authenticated shell listens above the five tabs and reconciles each outstanding purchase ID once on first discovery in that session. The recovery page offers reloading after a discovery failure and retrying an unresolved transfer. Logout, a UID change, or a replaced Shopping session retires recovery state and open routes.
 2. **Atomic handoff.** Call `pantryPurchaseTransferProvider` using the captured Shopping controller. The Pantry operation reads the canonical batch at `users/{uid}/pantryItems/purchase_<purchaseId>` before staging event completion. If creation is authorized, it uses the immutable committed event and writes the batch and completion together. If the canonical batch already exists, the same transaction completes the event while preserving the batch and its edits.
-3. **Historical and new events.** The first attempt uses `createIfMissing: false`. A missing batch triggers a fresh server event check. If the event is still outstanding, the user may confirm that the food has never been transferred and choose **Confirm and add to Pantry**. **Not now** leaves it available for later review. The shell checks the same ID and session again before the transaction. Automatic creation is disabled for all missing batches because the contract has no trusted cutover marker and legacy clients can still write.
+3. **Historical and new events.** The first attempt uses `createIfMissing: false`. A missing batch triggers a fresh server event check. If the event is still outstanding, the user may confirm that the food has never been transferred and choose **Confirm and add to Pantry**. **Not now** leaves it available for later review. The shell checks the same ID and session again before the transaction. Automatic creation is disabled for all missing batches because the event has no trusted marker that distinguishes an ambiguous historical transfer.
 4. **Terminal results and retry.** A completed event remains terminal after the batch is edited or deleted. The shell rechecks the server after an uncertain acknowledgement and suppresses review if an event completed elsewhere. Retry uses the original purchase ID and only retains creation permission from an explicit confirmation in the same session. The supported failure codes are `unavailable`, `timeout`, and `interrupted`.
 5. **Rules enforcement and rollout.** A new `purchase_<purchaseId>` batch requires an outstanding event for the same owner and completion in the same commit. The rules validate the committed name, quantity, normalized Pantry unit and required Pantry fields. Reconciliation preserves pre-existing batches and their edits. Manual Pantry CRUD and ordinary edits and deletes of completed batches remain available. Run the purchase-event emulator script when changing Shopping normalization or the Pantry payload because the rules check those fields.
 
-   Retire incompatible builds in the controlled tester group and verify the current build on the Samsung using isolated emulators. The rules cannot verify a review-dialog confirmation or identify the writer of an ordinary Pantry document. Keep automatic creation disabled and leave ambiguous historical events for individual review. If incompatible installs cannot be excluded, stop rollout until a separately approved server-enforced boundary is available.
+   The controlled cohort retired known incompatible writers before rollout. Keep those builds out of the cohort. The rules cannot verify that a user confirmed a transfer or identify the writer of an ordinary Pantry document. Leave ambiguous historical events for individual review.
 
-   With separate production authorization, re-read and back up the active rules. Deploy only Firestore rules to the `(default)` database of `smart-pantry-10613` and compare the released source with the reviewed file. Keep post-deployment checks read-only unless an isolated live write smoke test is separately approved. If verification fails, pause testing, redeploy the saved source, and verify the restored release. Leave existing accounts, documents, and historical purchase records intact.
+   Future production rules changes require separate approval. Back up the active rules and release metadata before a deployment, then verify the retrieved live source and read-only access. Use isolated emulators for routine tests. Live write tests require separate authorization, designated synthetic accounts, and an exact inventory.
 
-Android debug compilation and automated Dart/Firebase emulator verification do not exercise native FlutterFire recovery. Run the supported Samsung acceptance flow with isolated test accounts and a reachable Auth and Firestore emulator once authorized. Cover check-off, app restart, offline and reconnect, concurrent review, and account switching.
+The native Samsung acceptance verified restart and reconnect recovery, account switching, and delivered reminder cleanup. Phase 07G also verified live explicit transfer confirmation, the committed quantity, Pantry deletion, and terminal replay after the batch was deleted. The second account's authenticated client requests were denied on the tested paths of the first account.
 
 See [Member 4's durable purchase contract](member4_shopping.md#18-m4-03-durable-purchase-contract) and [Firestore transaction ordering](https://firebase.google.com/docs/firestore/manage-data/transactions).
 
 ## Permanent account deletion prerequisites
 
-Self-service email changes and permanent account deletion remain unavailable. The current Spark project has billing disabled and no approved durable deletion service. The deployed and candidate rules authorize access by UID. Neither version supplies a deletion-time write fence.
+Self-service email changes and permanent account deletion remain unavailable. The current Spark project has billing disabled and no approved durable deletion service. The deployed rules authorize access by UID and provide no deletion-time write fence.
 
 ### Cleanup inventory for owner approval
 
@@ -110,17 +108,14 @@ Firebase Auth and Firestore do not share an atomic delete transaction. Auth dele
 
 ## Local Auth and Firestore verification
 
-Run these commands from `smart_pantry`. The loopback-only configuration uses the demo project `demo-smart-pantry` and the repository’s proposed `firestore.rules`. It starts Auth on port 19099 and Firestore on port 18080.
+Run from `smart_pantry`. The loopback configuration uses `demo-smart-pantry`, Auth port 19099, Firestore port 18080, and the checked-in rules.
 
 ```powershell
-firebase.cmd emulators:exec --only auth,firestore --project demo-smart-pantry --config firebase.emulators.json "node test/firestore_emulator_test.mjs"
+firebase.cmd emulators:exec --only auth,firestore --project demo-smart-pantry --config firebase.emulators.json "node test/firestore_emulator_test.mjs && node test/profile_picture_rules_emulator_test.mjs && node test/account_deletion_emulator_test.mjs && node test/shopping_pending_keys_emulator_test.mjs && node test/shopping_purchase_events_emulator_test.mjs"
 ```
 
-Run the deletion feasibility audit with disposable loopback identities.
+Phase 07G passed all five scripts, with 103 security and profile assertions and 14 purchase-transfer hardening checks. It also passed all 502 Flutter tests and static analysis with zero issues.
 
-```powershell
-firebase.cmd emulators:exec --only auth,firestore --project demo-smart-pantry --config firebase.emulators.json "node test/account_deletion_emulator_test.mjs"
-```
 For interactive checks, start the emulators in one terminal, then run the Android build from a second terminal.
 
 ```powershell
@@ -132,10 +127,10 @@ The debug flag selects a separate named Firebase app and routes both shared prov
 
 ## Adoption after merge
 
-1. Run `flutter pub get` from `smart_pantry` and use a configured Android build or isolated provider overrides for development and tests. The generated client configuration is included. Account access is needed if you regenerate it with FlutterFire.
+1. Run `flutter pub get --enforce-lockfile` from `smart_pantry` and use a configured Android build or isolated provider overrides for development and tests. The generated client configuration is included. Account access is needed if you regenerate it with FlutterFire.
 2. Watch `ref.watch(authStateProvider)` before starting feature queries. Wait for a signed-in `User` while authentication is settled, then use `user.uid` and obtain the shared Firestore instance with `ref.watch(firestoreProvider)`. Build document and collection references under `users/{uid}` using the table above. Use the local emulators for synthetic data and automated tests.
 3. Key user-scoped providers by UID or rebuild them when the UID changes. Dispose old listeners and invalidate user-scoped caches on logout and account switch. Clear the displayed data while loading the next account and disregard stale in-flight results for the previous UID.
-4. Pantry, Use First, Shopping, and Recipes with meal planning already use the shared shell. Coordinate composable purchase completion with Members 2 and 4. Before Android acceptance, verify permission and delivered-notification cleanup, reconnect and session restore, and recipe and meal-plan behavior on an authorized device. Phase 07F.3A verification is automated.
+4. Pantry, Use First, Shopping, and Recipes with meal planning already use the shared shell. Coordinate composable purchase completion with Members 2 and 4. Phase 07G verified the integrated Android shell. Repeat focused isolated checks when changing account lifecycle, notifications, recovery, or module handoffs.
 
 The Firebase plugin modules require Android SDK Platform 34 alongside the app's existing compile SDK. If Kotlin reports that the project and Pub cache have different roots on Windows, build with the project and Pub cache on the same drive.
 

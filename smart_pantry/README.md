@@ -61,14 +61,14 @@ flutter run -d "<android-device-id>"
 flutter build apk --debug
 ```
 
-A normal Android debug run uses the checked-in Firebase client configuration and the team's live project. Run automated and data-changing acceptance checks with synthetic accounts in the isolated Firebase emulators.
+A normal Android debug run uses the checked-in production Firebase configuration. Use isolated emulators for development writes and automated tests. Once packages are cached, use `flutter pub get --offline --enforce-lockfile` to resolve the same locked versions offline.
 
 ## Firebase emulators
 
 The demo project is `demo-smart-pantry`. The configuration binds Auth to `127.0.0.1:19099` and Firestore to `127.0.0.1:18080` and loads the checked-in rules. Run the isolated regression scripts from `smart_pantry`. In Windows PowerShell, use `firebase.cmd` if the script shim is blocked by execution policy.
 
 ```sh
-firebase emulators:exec --only auth,firestore --project demo-smart-pantry --config firebase.emulators.json "node test/firestore_emulator_test.mjs && node test/profile_picture_rules_emulator_test.mjs && node test/account_deletion_emulator_test.mjs"
+firebase emulators:exec --only auth,firestore --project demo-smart-pantry --config firebase.emulators.json "node test/firestore_emulator_test.mjs && node test/profile_picture_rules_emulator_test.mjs && node test/account_deletion_emulator_test.mjs && node test/shopping_pending_keys_emulator_test.mjs && node test/shopping_purchase_events_emulator_test.mjs"
 ```
 
 For interactive checks with an approved Android virtual device, start the Firebase emulators in one terminal and run the debug app in a second terminal.
@@ -90,12 +90,28 @@ flutter test --no-pub
 git diff --check
 ```
 
-## Known limitations and acceptance
+## Verified university debug delivery
 
-- **Shopping availability.** The list and check-off remain available during Pantry loading or failure. The shell shows the stock state and updates its hints when Pantry recovers.
-- **Purchase recovery.** Check-off and restart discover outstanding purchases by their committed ID. Existing canonical batches are confirmed without changing their contents. For missing batches, open **Purchase recovery** and confirm that the stock was never transferred before adding it. Automatic creation is disabled, including for newly checked-off purchases. [Purchase handoff](docs/shared_foundation.md#shopping-stock-and-purchase-handoff)
-- **Firebase rollout.** Production rules still lack the two Shopping collection permissions. Use the Firebase emulators for writes. Production requires separate rules approval and a verified way to keep incompatible legacy writers out of the new purchase protocol.
-- **Member 3.** Automated scheduler checks cover pending and delivered reminder cleanup. Android acceptance still needs to verify the actual notification shade on logout and account switch.
-- **Release.** Self-service email changes and permanent account deletion are unavailable. An approved deletion process and Android release signing are pending before distribution. The current release variant uses debug signing.
+The Phase 07G artifact was built from `4b7b75901715dcb704862112337c5337ce70a0e9`. It is **Smart Pantry** (`com.example.smart_pantry`), version `1.0.0+1`, for Android 7.0 (API 24) and newer on ARMv7, ARM64, and x86-64. It targets API 36 and connects to the default Firestore database in `smart-pantry-10613`.
 
-Physical-device acceptance is pending for the current changes. On an authorized device or in an approved test environment, check cold start, session restore, logout and Android Back, account switching, password recovery and profile photos, offline and reconnect behavior, and purchase recovery after restart. Verify recipe-to-Shopping handoff, meal-plan persistence, notification permissions and delivery, and TalkBack with large text. Widget tests cover the Use First card at standard phone width and at 320 logical pixels with 2× text.
+Use the separately supplied university debug APK and verify its SHA-256 against the supplied checksum. On an authorized device with USB debugging, confirm the device ID with `adb devices`, then run `adb -s "<android-device-id>" install "<path-to-apk>"`. The APK shares the normal Smart Pantry package ID. If Smart Pantry is already installed, confirm that an update is intended and that the signing certificate matches. Use a separate approved device if Android reports a signature mismatch.
+
+### What passed
+
+- Offline dependency resolution with lockfile enforcement, static analysis with zero issues, all **502 Flutter tests**, and a fresh Android debug build.
+- All five Firebase emulator scripts, including **103 security and profile assertions** and **14 purchase-transfer hardening checks**.
+- Native Samsung Android 9 acceptance for core workflows, including actual expiration reminder delivery and notification cleanup on logout and account switch.
+- Controlled live acceptance for authentication, session restoration and switching, account isolation, Pantry add/edit/delete, Home counts, Shopping duplicate prevention, recipe-to-Shopping handoff, and meal-plan persistence.
+- Live check-off followed by explicit confirmation created one canonical Pantry batch with the committed quantity. Retrying the completed purchase left the batch unchanged. After the batch was deleted, retry left the event completed and the batch absent.
+
+### Firestore rollout and purchase recovery
+
+Ruleset `998d499f-ad43-4c45-b672-8d1ea0c69268` is active on the default database. The live rules source matched the reviewed repository source and billing remained disabled. Use isolated Firebase emulators for routine test writes. Production writes for testing require separate approval and designated synthetic accounts.
+
+Existing canonical purchase batches are reconciled without overwriting edits. For a missing batch, open **Purchase recovery** and confirm the food was never transferred before choosing **Confirm and add to Pantry**. Missing stock alone cannot establish what happened to a historical purchase. Leave ambiguous events for individual review. [Purchase recovery contract](docs/shared_foundation.md#shopping-stock-and-purchase-handoff)
+
+### Remaining limitations and public distribution
+
+- Verify native profile-picture selection on another physical Android device. Samsung DocumentsUI froze during independent system picker testing. Image processing, thumbnail storage, persistence, and isolation were verified separately.
+- Self-service email changes and permanent account deletion remain deferred. [Account deletion prerequisites](docs/shared_foundation.md#permanent-account-deletion-prerequisites)
+- The university artifact is ready for controlled debug delivery. The release variant uses debug signing. Configure approved release signing and verify the signed artifact before public distribution. [Android release signing](https://developer.android.com/studio/publish/app-signing)
