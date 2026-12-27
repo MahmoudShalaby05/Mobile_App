@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -11,6 +12,8 @@ import '../pantry/providers/pantry_provider.dart';
 import '../pantry/services/pantry_service.dart';
 import 'recipe.dart';
 import 'recipe_matcher.dart';
+import 'recipe_note_section.dart';
+import 'recipe_note_store.dart';
 import 'recipe_presentation.dart';
 
 typedef AddRecipeIngredients = FutureOr<void> Function(List<Ingredient>);
@@ -308,6 +311,14 @@ class _RecipeDetailState extends ConsumerState<_RecipeDetail> {
                           ),
                           onPressed: _saving ? null : _addMissing,
                         ),
+                    ],
+                    if (!kIsWeb &&
+                        (defaultTargetPlatform == TargetPlatform.android ||
+                            defaultTargetPlatform == TargetPlatform.iOS)) ...[
+                      const SizedBox(height: 24),
+                      RecipeNoteSection(
+                        store: RecipeNoteStore(uid: uid, recipeId: recipe.id),
+                      ),
                     ],
                     const SizedBox(height: 24),
                     Text('Method', style: editorial.copyWith(fontSize: 25)),
