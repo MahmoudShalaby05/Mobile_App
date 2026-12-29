@@ -1,8 +1,13 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:smart_pantry/demo_data.dart';
 import 'package:smart_pantry/features/recipes/pantry_assistant.dart';
+import 'package:smart_pantry/features/recipes/pantry_gemini_client.dart';
 import 'package:smart_pantry/features/recipes/recipes.dart';
 import 'package:smart_pantry/models/food_item.dart';
 
@@ -33,6 +38,47 @@ void main() {
     catalog: recipeCatalog,
     previousRecipe: previousRecipe,
     today: today,
+  );
+
+  test(
+    'Gemini client sends recent chat and current recipe shortfalls',
+    () async {
+      final recipe = starterRecipes.first;
+      final client = PantryGeminiClient(
+        Uri.http('127.0.0.1:8787', '/assistant'),
+      );
+      final reply = await http.runWithClient(
+        () => client.answer(
+          'What am I missing?',
+          pantry: [
+            food('Egg', 1).copyWith(
+              expirationDate: DateTime.now().add(const Duration(days: 2)),
+            ),
+          ],
+          catalog: [recipe],
+          history: [(question: 'What can I cook?', answer: 'Try an omelette.')],
+          previousRecipe: recipe,
+        ),
+        () => MockClient((request) async {
+          expect(request.method, 'POST');
+          expect(request.headers, isNot(contains('x-goog-api-key')));
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          expect(body['previousRecipeId'], recipe.id);
+          expect(body['history'], hasLength(1));
+          expect(body['recipes'][0]['shortfalls'][0]['quantity'], 1);
+          return http.Response(
+            jsonEncode({
+              'text': 'You need one more egg.',
+              'recipeId': recipe.id,
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }),
+      );
+      expect(reply.text, 'You need one more egg.');
+      expect(reply.recipe, recipe);
+    },
   );
 
   test(

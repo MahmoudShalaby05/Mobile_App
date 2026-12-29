@@ -4,18 +4,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/food_item.dart';
 import '../../theme/pantry_theme.dart';
 import 'pantry_assistant.dart';
+import 'pantry_gemini_client.dart';
 import 'recipe.dart';
 
 class PantryAssistantPage extends StatefulWidget {
   const PantryAssistantPage({
     required this.pantry,
     required this.catalog,
+    this.gemini,
     this.onRetry,
     super.key,
   });
 
   final AsyncValue<List<FoodItem>> pantry;
   final List<Recipe> catalog;
+  final PantryGeminiClient? gemini;
   final VoidCallback? onRetry;
 
   @override
@@ -31,8 +34,10 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
 
   final _input = TextEditingController();
   final _messages = ScrollController();
-  final _history = <({String question, PantryAssistantReply reply})>[];
+  final _history =
+      <({String question, PantryAssistantReply? reply, bool fallback})>[];
   Recipe? _lastRecipe;
+  bool get _sending => _history.isNotEmpty && _history.last.reply == null;
 
   @override
   void dispose() {
@@ -41,21 +46,65 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
     super.dispose();
   }
 
-  void _send(String question) {
+  Future<void> _send(String question) async {
     final pantry = widget.pantry.asData?.value;
     final prompt = question.trim();
-    if (prompt.isEmpty || pantry == null || widget.pantry.isLoading) return;
-    final reply = answerPantryQuestion(
+    if (_sending ||
+        prompt.isEmpty ||
+        pantry == null ||
+        widget.pantry.isLoading) {
+      return;
+    }
+    final gemini = widget.gemini;
+    final catalog = widget.catalog;
+    final previousRecipe = _lastRecipe;
+    PantryAssistantReply localAnswer() => answerPantryQuestion(
       prompt,
       pantry: pantry,
-      catalog: widget.catalog,
-      previousRecipe: _lastRecipe,
+      catalog: catalog,
+      previousRecipe: previousRecipe,
     );
+    final recentTurns = _history.reversed
+        .take(4)
+        .toList()
+        .reversed
+        .map((turn) => (question: turn.question, answer: turn.reply!.text));
     setState(() {
-      _history.add((question: prompt, reply: reply));
-      _lastRecipe = reply.recipe ?? _lastRecipe;
+      final reply = gemini == null ? localAnswer() : null;
+      _history.add((question: prompt, reply: reply, fallback: false));
+      _lastRecipe = reply?.recipe ?? _lastRecipe;
     });
     _input.clear();
+    _showLatest();
+    if (gemini == null) return;
+
+    PantryAssistantReply reply;
+    var fallback = false;
+    try {
+      reply = await gemini.answer(
+        prompt,
+        pantry: pantry,
+        catalog: catalog,
+        history: recentTurns,
+        previousRecipe: previousRecipe,
+      );
+    } catch (_) {
+      reply = localAnswer();
+      fallback = true;
+    }
+    if (!mounted) return;
+    setState(() {
+      _history[_history.length - 1] = (
+        question: prompt,
+        reply: reply,
+        fallback: fallback,
+      );
+      _lastRecipe = reply.recipe ?? _lastRecipe;
+    });
+    _showLatest();
+  }
+
+  void _showLatest() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _messages.hasClients) _messages.jumpTo(0);
     });
@@ -64,6 +113,7 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
   @override
   Widget build(BuildContext context) {
     final available = !widget.pantry.isLoading && widget.pantry.asData != null;
+    final canSend = available && !_sending;
     return Scaffold(
       appBar: AppBar(title: const Text('Pantry Assistant')),
       body: SafeArea(
@@ -85,7 +135,7 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
                     );
                   }
                   final turn = _history[_history.length - 1 - index];
-                  final recipe = turn.reply.recipe;
+                  final recipe = turn.reply?.recipe;
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -106,7 +156,9 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
                         ),
                       ),
                       _ReplyBubble(
-                        text: turn.reply.text,
+                        text: turn.fallback
+                            ? 'Gemini is unavailable. Here’s an answer from your pantry data.\n\n${turn.reply!.text}'
+                            : turn.reply?.text ?? 'Waiting for Gemini…',
                         onRecipe: recipe == null
                             ? null
                             : () => Navigator.of(context).pop(recipe),
@@ -150,6 +202,13 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
                   ],
                 ),
               ),
+            if (widget.gemini != null && _history.isEmpty)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Text(
+                  'Gemini uses your pantry items and recent chat to answer.',
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 12, 12),
               child: Row(
@@ -157,7 +216,7 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
                   Expanded(
                     child: TextField(
                       controller: _input,
-                      enabled: available,
+                      enabled: canSend,
                       maxLength: 250,
                       decoration: const InputDecoration(
                         hintText: 'Ask about your pantry',
@@ -172,7 +231,7 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
                     valueListenable: _input,
                     builder: (context, value, _) => IconButton.filled(
                       tooltip: 'Send question',
-                      onPressed: available && value.text.trim().isNotEmpty
+                      onPressed: canSend && value.text.trim().isNotEmpty
                           ? () => _send(value.text)
                           : null,
                       icon: const Icon(Icons.send_rounded),

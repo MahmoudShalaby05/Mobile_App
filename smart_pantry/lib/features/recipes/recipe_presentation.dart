@@ -12,13 +12,19 @@ class RecipePhoto extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final asset = recipe.imageAsset;
+    const placeholder = ColoredBox(
+      color: peach,
+      child: Center(child: Icon(Icons.restaurant_menu, size: 36)),
+    );
     return SizedBox.expand(
       child: asset == null
-          ? const ColoredBox(
-              color: peach,
-              child: Center(child: Icon(Icons.restaurant_menu, size: 36)),
-            )
-          : Image.asset(asset, fit: BoxFit.cover, excludeFromSemantics: true),
+          ? placeholder
+          : Image.asset(
+              asset,
+              fit: BoxFit.cover,
+              excludeFromSemantics: true,
+              errorBuilder: (_, _, _) => placeholder,
+            ),
     );
   }
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_pantry/demo_data.dart';
@@ -6,6 +7,18 @@ import 'package:smart_pantry/features/recipes/recipes.dart';
 import 'package:smart_pantry/models/food_item.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Every recipe has a bundled photo', () async {
+    final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
+    for (final recipe in recipeCatalog) {
+      final photo = recipe.imageAsset;
+      expect(photo, isNotNull, reason: recipe.title);
+      expect(manifest.listAssets(), contains(photo));
+      expect((await rootBundle.load(photo!)).lengthInBytes, isPositive);
+    }
+  });
+
   test('Catalog has 24 unique stable IDs and complete recipe records', () {
     expect(recipeCatalog, hasLength(24));
     expect(recipeCatalog.map((recipe) => recipe.id).toSet(), hasLength(24));

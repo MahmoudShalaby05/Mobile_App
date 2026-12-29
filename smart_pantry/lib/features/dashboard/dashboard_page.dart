@@ -363,7 +363,7 @@ class _HomeHero extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: [Color(0xe01b2b20), Color(0xb31b2b20)],
+                colors: [Color(0xe81b2b20), Color(0x661b2b20)],
               ),
             ),
             child: Column(

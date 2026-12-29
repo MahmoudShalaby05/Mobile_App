@@ -6,6 +6,7 @@ import '../../providers/firebase_providers.dart';
 import '../pantry/providers/pantry_provider.dart';
 import 'meal_plan_repository.dart';
 import 'pantry_assistant_page.dart';
+import 'pantry_gemini_client.dart';
 import 'recipe.dart';
 import 'recipe_matcher.dart';
 import 'recipe_providers.dart';
@@ -126,6 +127,7 @@ class RecipesFeature extends ConsumerWidget {
                     ? AsyncData(_guestPantry!)
                     : assistantRef.watch(pantryItemsProvider),
                 catalog: assistantRef.watch(recipeCatalogProvider),
+                gemini: PantryGeminiClient.configured,
                 onRetry: sessionUid == null
                     ? null
                     : () => assistantRef.invalidate(pantryItemsProvider),
