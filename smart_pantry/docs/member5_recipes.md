@@ -22,20 +22,13 @@ The baseline purchase workflow saves a checked-off ingredient directly to Pantry
 
 Try **Ask Pantry Assistant** with “What expires first?” or “What can I make with spinach in 15 minutes?” Replies come from the active pantry and the bundled catalog. Chat history lasts for the open chat route. The weekly planner supports one recipe per calendar day, with replacement and removal. Guest sessions keep their own in-memory plan. Signed-in accounts use Firestore.
 
-## Gemini on the Android emulator
+## Gemini with Firebase AI Logic
 
-Start the local Firebase emulators as above. In another PowerShell window, from the Flutter project directory, enter a Gemini API key at the masked prompt and run the loopback proxy.
+Pantry Assistant uses `firebase_ai`, the Flutter Gemini SDK named in Lecture 5. The Firebase project owner needs to enable [Firebase AI Logic](https://firebase.google.com/docs/ai-logic/get-started?platform=flutter) with the Gemini Developer API for the shared Smart Pantry project. Firebase manages the Gemini API credential for the project. If App Check is enforced, the owner registers the emulator’s debug token for testing, or the Android app’s Play Integrity provider for release builds.
 
-```powershell
-$geminiSecret = Read-Host 'Gemini API key' -AsSecureString
-$env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', $geminiSecret).Password
-try { node --use-system-ca tool/pantry_gemini_proxy.mjs }
-finally { Remove-Item Env:GEMINI_API_KEY -ErrorAction SilentlyContinue }
-```
+Once the project is configured, teammates run the regular Android app and open **Recipes → Ask Pantry Assistant**. There is no local Gemini server, terminal prompt, or mobile Gemini key. The assistant sends up to four answered turns, ingredient quantities and expiry offsets, and calculated recipe shortfalls. Account IDs, profile information, and SQLite notes are excluded. The chat shows **…** while Gemini is working and lets you retry if a request fails.
 
-Run the Android app with `--dart-define=USE_FIREBASE_EMULATORS=true`. Open **Recipes → Ask Pantry Assistant**. Ask a question and then a follow-up such as “What am I missing?” The Flutter app sends the last four turns, current ingredient quantities and expiry offsets, and calculated recipe shortfalls. The proxy calls Gemini and returns a structured reply and an optional catalog recipe ID. The UI falls back to the bundled assistant with a message if Gemini is unavailable. Account IDs, profile information, and SQLite notes are excluded from the request.
-
-The key lives in the local proxy process. The default model is `gemini-3.1-flash-lite`, which can be overridden using `GEMINI_MODEL` in the proxy terminal. This proxy listens on the host loopback and is intended for the emulator demo.
+The assistant uses the same cloud AI project in a debug build with `USE_FIREBASE_EMULATORS=true`. Auth and Firestore stay on their separate local test project. Live replies require internet access and service quota.
 
 ## Branch and shared changes
 

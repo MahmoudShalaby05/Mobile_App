@@ -1,15 +1,40 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:firebase_ai/firebase_ai.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:smart_pantry/demo_data.dart';
 import 'package:smart_pantry/features/recipes/pantry_assistant.dart';
+import 'package:smart_pantry/features/recipes/pantry_assistant_page.dart';
 import 'package:smart_pantry/features/recipes/pantry_gemini_client.dart';
 import 'package:smart_pantry/features/recipes/recipes.dart';
 import 'package:smart_pantry/models/food_item.dart';
+
+class _ControlledGemini extends PantryGeminiClient {
+  _ControlledGemini() : super((_) async => null);
+
+  final replies = <Completer<PantryAssistantReply>>[];
+  final questions = <String>[];
+  final inventoryAvailable = <bool>[];
+
+  @override
+  Future<PantryAssistantReply> answer(
+    String question, {
+    required List<FoodItem> pantry,
+    required List<Recipe> catalog,
+    required Iterable<PantryChatTurn> history,
+    bool pantryAvailable = true,
+    Recipe? previousRecipe,
+  }) {
+    questions.add(question);
+    inventoryAvailable.add(pantryAvailable);
+    final reply = Completer<PantryAssistantReply>();
+    replies.add(reply);
+    return reply.future;
+  }
+}
 
 void main() {
   final today = DateTime(2026, 12, 12);
@@ -40,41 +65,74 @@ void main() {
     today: today,
   );
 
+  testWidgets(
+    'Gemini handles general questions while pantry loads and retries',
+    (tester) async {
+      final client = _ControlledGemini();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PantryAssistantPage(
+            pantry: const AsyncLoading(),
+            catalog: recipeCatalog,
+            gemini: client,
+          ),
+        ),
+      );
+      await tester.enterText(find.byType(TextField), 'What is a leap year?');
+      await tester.pump();
+      await tester.tap(find.byTooltip('Send question'));
+      await tester.pump();
+      expect(find.text('…'), findsOneWidget);
+      expect(client.inventoryAvailable, [false]);
+      client.replies.single.completeError(
+        const PantryGeminiException('Couldn’t get a reply. Try again.'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Couldn’t get a reply. Try again.'), findsOneWidget);
+      await tester.tap(find.text('Retry reply'));
+      await tester.pump();
+      expect(client.questions, [
+        'What is a leap year?',
+        'What is a leap year?',
+      ]);
+      client.replies.last.complete(
+        const PantryAssistantReply('It has 366 days.'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('It has 366 days.'), findsOneWidget);
+      expect(find.text('What is a leap year?'), findsOneWidget);
+    },
+  );
+
   test(
     'Gemini client sends recent chat and current recipe shortfalls',
     () async {
       final recipe = starterRecipes.first;
-      final client = PantryGeminiClient(
-        Uri.http('127.0.0.1:8787', '/assistant'),
-      );
-      final reply = await http.runWithClient(
-        () => client.answer(
-          'What am I missing?',
-          pantry: [
-            food('Egg', 1).copyWith(
-              expirationDate: DateTime.now().add(const Duration(days: 2)),
-            ),
-          ],
-          catalog: [recipe],
-          history: [(question: 'What can I cook?', answer: 'Try an omelette.')],
-          previousRecipe: recipe,
-        ),
-        () => MockClient((request) async {
-          expect(request.method, 'POST');
-          expect(request.headers, isNot(contains('x-goog-api-key')));
-          final body = jsonDecode(request.body) as Map<String, dynamic>;
-          expect(body['previousRecipeId'], recipe.id);
-          expect(body['history'], hasLength(1));
-          expect(body['recipes'][0]['shortfalls'][0]['quantity'], 1);
-          return http.Response(
-            jsonEncode({
-              'text': 'You need one more egg.',
-              'recipeId': recipe.id,
-            }),
-            200,
-            headers: {'content-type': 'application/json; charset=utf-8'},
-          );
-        }),
+      final client = PantryGeminiClient((messages) async {
+        expect(messages.map((message) => message.role), [
+          'user',
+          'model',
+          'user',
+        ]);
+        expect((messages[1].parts.single as TextPart).text, 'Try an omelette.');
+        final body = jsonDecode((messages.last.parts.single as TextPart).text);
+        expect(body['previousRecipeId'], recipe.id);
+        expect(body['recipes'][0]['shortfalls'][0]['quantity'], 1);
+        return jsonEncode({
+          'text': 'You need one more egg.',
+          'recipeId': recipe.id,
+        });
+      });
+      final reply = await client.answer(
+        'What am I missing?',
+        pantry: [
+          food('Egg', 1).copyWith(
+            expirationDate: DateTime.now().add(const Duration(days: 2)),
+          ),
+        ],
+        catalog: [recipe],
+        history: [(question: 'What can I cook?', answer: 'Try an omelette.')],
+        previousRecipe: recipe,
       );
       expect(reply.text, 'You need one more egg.');
       expect(reply.recipe, recipe);

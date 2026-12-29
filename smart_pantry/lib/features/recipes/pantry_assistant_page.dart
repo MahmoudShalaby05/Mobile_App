@@ -35,9 +35,14 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
   final _input = TextEditingController();
   final _messages = ScrollController();
   final _history =
-      <({String question, PantryAssistantReply? reply, bool fallback})>[];
+      <({String question, PantryAssistantReply? reply, String? error})>[];
   Recipe? _lastRecipe;
-  bool get _sending => _history.isNotEmpty && _history.last.reply == null;
+  bool get _sending =>
+      _history.isNotEmpty &&
+      _history.last.reply == null &&
+      _history.last.error == null;
+  List<FoodItem>? get _readyPantry =>
+      widget.pantry.isLoading ? null : widget.pantry.asData?.value;
 
   @override
   void dispose() {
@@ -46,60 +51,62 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
     super.dispose();
   }
 
-  Future<void> _send(String question) async {
-    final pantry = widget.pantry.asData?.value;
+  Future<void> _send(String question, {bool retry = false}) async {
+    final pantry = _readyPantry;
+    final gemini = widget.gemini;
     final prompt = question.trim();
-    if (_sending ||
-        prompt.isEmpty ||
-        pantry == null ||
-        widget.pantry.isLoading) {
+    if (_sending || prompt.isEmpty || (gemini == null && pantry == null)) {
       return;
     }
-    final gemini = widget.gemini;
     final catalog = widget.catalog;
     final previousRecipe = _lastRecipe;
-    PantryAssistantReply localAnswer() => answerPantryQuestion(
-      prompt,
-      pantry: pantry,
-      catalog: catalog,
-      previousRecipe: previousRecipe,
-    );
     final recentTurns = _history.reversed
+        .where((turn) => turn.reply != null)
         .take(4)
         .toList()
         .reversed
         .map((turn) => (question: turn.question, answer: turn.reply!.text));
     setState(() {
-      final reply = gemini == null ? localAnswer() : null;
-      _history.add((question: prompt, reply: reply, fallback: false));
+      if (retry) _history.removeLast();
+      final reply = gemini == null
+          ? answerPantryQuestion(
+              prompt,
+              pantry: pantry!,
+              catalog: catalog,
+              previousRecipe: previousRecipe,
+            )
+          : null;
+      _history.add((question: prompt, reply: reply, error: null));
       _lastRecipe = reply?.recipe ?? _lastRecipe;
     });
-    _input.clear();
+    if (!retry) _input.clear();
     _showLatest();
     if (gemini == null) return;
 
-    PantryAssistantReply reply;
-    var fallback = false;
+    PantryAssistantReply? reply;
+    String? error;
     try {
       reply = await gemini.answer(
         prompt,
-        pantry: pantry,
+        pantry: pantry ?? const [],
+        pantryAvailable: pantry != null,
         catalog: catalog,
         history: recentTurns,
         previousRecipe: previousRecipe,
       );
+    } on PantryGeminiException catch (problem) {
+      error = problem.message;
     } catch (_) {
-      reply = localAnswer();
-      fallback = true;
+      error = 'Couldn’t get a reply. Try again.';
     }
     if (!mounted) return;
     setState(() {
       _history[_history.length - 1] = (
         question: prompt,
         reply: reply,
-        fallback: fallback,
+        error: error,
       );
-      _lastRecipe = reply.recipe ?? _lastRecipe;
+      _lastRecipe = reply?.recipe ?? _lastRecipe;
     });
     _showLatest();
   }
@@ -112,8 +119,8 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
 
   @override
   Widget build(BuildContext context) {
-    final available = !widget.pantry.isLoading && widget.pantry.asData != null;
-    final canSend = available && !_sending;
+    final available = _readyPantry != null;
+    final canSend = (available || widget.gemini != null) && !_sending;
     return Scaffold(
       appBar: AppBar(title: const Text('Pantry Assistant')),
       body: SafeArea(
@@ -156,9 +163,10 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
                         ),
                       ),
                       _ReplyBubble(
-                        text: turn.fallback
-                            ? 'Gemini is unavailable. Here’s an answer from your pantry data.\n\n${turn.reply!.text}'
-                            : turn.reply?.text ?? 'Waiting for Gemini…',
+                        text: turn.reply?.text ?? turn.error ?? '…',
+                        onRetry: index == 0 && turn.error != null
+                            ? () => _send(turn.question, retry: true)
+                            : null,
                         onRecipe: recipe == null
                             ? null
                             : () => Navigator.of(context).pop(recipe),
@@ -188,7 +196,7 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
                   ],
                 ),
               ),
-            if (available && _history.isEmpty)
+            if (canSend && _history.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Wrap(
@@ -218,8 +226,10 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
                       controller: _input,
                       enabled: canSend,
                       maxLength: 250,
-                      decoration: const InputDecoration(
-                        hintText: 'Ask about your pantry',
+                      decoration: InputDecoration(
+                        hintText: widget.gemini == null
+                            ? 'Ask about your pantry'
+                            : 'Ask a question',
                         counterText: '',
                       ),
                       textInputAction: TextInputAction.send,
@@ -248,10 +258,11 @@ class _PantryAssistantPageState extends State<PantryAssistantPage> {
 }
 
 class _ReplyBubble extends StatelessWidget {
-  const _ReplyBubble({required this.text, this.onRecipe});
+  const _ReplyBubble({required this.text, this.onRecipe, this.onRetry});
 
   final String text;
   final VoidCallback? onRecipe;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) => Align(
@@ -269,6 +280,8 @@ class _ReplyBubble extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(text),
+          if (onRetry != null)
+            TextButton(onPressed: onRetry, child: const Text('Retry reply')),
           if (onRecipe != null)
             TextButton.icon(
               onPressed: onRecipe,
